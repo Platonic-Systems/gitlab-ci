@@ -64,8 +64,12 @@ let
   mkJob = jobName:
     let
       parsed = parseJobName jobName;
-      stage = if parsed.category == "checks" then "test"
-              else if parsed.category == "apps" then "validate" else "build";
+      stage = if parsed.category == "checks" then
+        "test"
+      else if parsed.category == "apps" then
+        "validate"
+      else
+        "build";
       attr = ".#${parsed.category}.${system}.${parsed.name}";
       drvKey = attrMap.${jobName};
       needs = findNeeds drvKey;
@@ -82,7 +86,7 @@ let
       baseJob = { inherit stage script; };
     in {
       name = jobName;
-      value = if needs == [ ] then baseJob else baseJob // { inherit needs; };
+      value = baseJob // { inherit needs; };
     };
 
   # All jobs as an attrset
@@ -98,10 +102,12 @@ let
     "flake:show" = {
       stage = "build";
       script = [ "nix flake show --allow-import-from-derivation" ];
+      needs = [ ];
     };
     "flake:check" = {
       stage = "validate";
       script = [ "nix flake check --print-build-logs" ];
+      needs = [ ];
     };
     "gitlab-ci:check" = {
       stage = "validate";
@@ -109,6 +115,7 @@ let
         "nix run .#gitlab-ci > .gitlab-ci.yml.new"
         "diff -u .gitlab-ci.yml .gitlab-ci.yml.new || (echo 'ERROR: .gitlab-ci.yml is out of date. Run: nix run .#gitlab-ci > .gitlab-ci.yml' && exit 1)"
       ];
+      needs = [ ];
     };
   };
 
