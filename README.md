@@ -2,28 +2,6 @@
 
 ## Usage
 
-Include the following in the root of your project as `.gitlab-ci.yml`
-
-```yaml
-stages:
-  - configure
-  - build
-
-configure:
-  stage: configure
-  script: nix run .#gitlab-ci > configured.yml
-  artifacts:
-    paths:
-      - configured.yml
-
-build:
-  stage: build
-  trigger:
-    include:
-      - artifact: configured.yml
-        job: configure
-```
-
 Add the following flake input
 
 ```nix
@@ -42,4 +20,9 @@ inputs@{ gitlab-ci, ... }:
     inherit (gitlab-ci.apps.x86_64-linux) gitlab-ci;
   };
 }
+```
+then run
+
+```bash
+nix run .#gitlab-ci > .gitlab-ci.yml
 ```
