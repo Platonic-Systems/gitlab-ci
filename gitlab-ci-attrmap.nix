@@ -33,11 +33,16 @@ let
     }] else
       [ ]) packages);
 
-  # Recursively collect all transitive drv dependencies that match our packages
-  # Stop recursion when we hit a package drv (that's a "need") or non-package leaf
-  collectPackageDeps = drvPath: visited:
+  # Collect package dependencies with limited depth to avoid performance issues
+  # depth 0 = just immediate deps, depth 1 = one level of transitive, etc.
+  maxDepth = 3;
+
+  collectPackageDeps = drvPath: depth: visited:
     let key = lib.removePrefix "/nix/store/" drvPath;
-    in if builtins.elem key visited then
+    in if depth > maxDepth then
+    # Stop at max depth
+      [ ]
+    else if builtins.elem key visited then
     # Already visited, avoid cycles
       [ ]
     else if pkgDrvKeys ? ${key} then
@@ -48,19 +53,20 @@ let
       let
         immediateDeps = getDepsFromDrvPath drvPath;
         newVisited = visited ++ [ key ];
-      in lib.concatMap (dep: collectPackageDeps "/nix/store/${dep}" newVisited)
+      in lib.concatMap
+      (dep: collectPackageDeps "/nix/store/${dep}" (depth + 1) newVisited)
       immediateDeps;
 
   # Get all transitive package dependencies for a derivation
   getAllPackageDeps = drv:
     let
       drvPath = builtins.unsafeDiscardStringContext (toString drv.drvPath);
-      allDeps = collectPackageDeps drvPath [ ];
+      allDeps = collectPackageDeps drvPath 0 [ ];
     in lib.unique allDeps;
 
   # Get all transitive package dependencies from a drv path
   getAllPackageDepsFromPath = drvPath:
-    let allDeps = collectPackageDeps drvPath [ ];
+    let allDeps = collectPackageDeps drvPath 0 [ ];
     in lib.unique allDeps;
 
   # Build attrmap entry for a category derivation
