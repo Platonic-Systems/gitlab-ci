@@ -5,7 +5,7 @@
 #
 # Usage: nix run .#gitlab-ci
 #
-{ pkgs, ... }:
+pkgs:
 
 let
   nix = "${pkgs.nix}/bin/nix";
