@@ -34,15 +34,19 @@ let
       shift
       local name
       for name in "$@"; do
-        # Apps need .program suffix for derivation show
-        local attr=".#$category.$SYSTEM.$name"
-        [ "$category" = "apps" ] && attr="$attr.program"
-        ${nix} derivation show "$attr" > "$TMPDIR/drv.json" 2>/dev/null || continue
-        local key
-        key=$(${jq} -r '(if .derivations then .derivations else . end) | keys[0] | gsub("/nix/store/"; "") // empty' < "$TMPDIR/drv.json" 2>/dev/null || true)
-        if [ -n "$key" ]; then
+        if [ "$category" = "apps" ]; then
+          # Apps have string program attrs, not derivations - add without drv key
           [ "$FIRST" = true ] && FIRST=false || echo ","
-          printf '  "%s:%s": "%s"' "$category" "$name" "$key"
+          printf '  "%s:%s": null' "$category" "$name"
+        else
+          local attr=".#$category.$SYSTEM.$name"
+          ${nix} derivation show "$attr" > "$TMPDIR/drv.json" 2>/dev/null || continue
+          local key
+          key=$(${jq} -r '(if .derivations then .derivations else . end) | keys[0] | gsub("/nix/store/"; "") // empty' < "$TMPDIR/drv.json" 2>/dev/null || true)
+          if [ -n "$key" ]; then
+            [ "$FIRST" = true ] && FIRST=false || echo ","
+            printf '  "%s:%s": "%s"' "$category" "$name" "$key"
+          fi
         fi
       done
     }
@@ -68,23 +72,26 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       APPS=()
       extract_names apps APPS
 
-      # Build list of all attrs (apps need .program suffix)
-      ATTRS=()
-      ${
-        pkgs.lib.concatMapStringsSep "\n  " (cat:
-          ''
-            for name in "''${${
-              pkgs.lib.toUpper cat
-            }[@]}"; do ATTRS+=(".#${cat}.$SYSTEM.$name"); done'') categories
-      }
-      for name in "''${APPS[@]}"; do ATTRS+=(".#apps.$SYSTEM.$name.program"); done
+    # Build list of all attrs (apps excluded - their .program is a string, not a derivation)
+    ATTRS=()
+    ${
+      pkgs.lib.concatMapStringsSep "\n  " (cat:
+        ''
+          for name in "''${${
+            pkgs.lib.toUpper cat
+          }[@]}"; do ATTRS+=(".#${cat}.$SYSTEM.$name"); done'') categories
+    }
 
-      echo "Querying derivation info for ''${#ATTRS[@]} outputs..." >&2
+    echo "Querying derivation info for ''${#ATTRS[@]} outputs..." >&2
 
-      TMPDIR=$(mktemp -d)
-      trap 'rm -rf "$TMPDIR"' EXIT
+    TMPDIR=$(mktemp -d)
+    trap 'rm -rf "$TMPDIR"' EXIT
 
+    if [ "''${#ATTRS[@]}" -gt 0 ]; then
       ${nix} derivation show "''${ATTRS[@]}" 2>/dev/null > "$TMPDIR/derivations.json"
+    else
+      echo '{"derivations":{}}' > "$TMPDIR/derivations.json"
+    fi
 
       echo "Building attr -> derivation mapping..." >&2
       {
