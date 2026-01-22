@@ -1570,6 +1570,157 @@ let
     })
   ];
 
+  # ============================================================================
+  # GENERATOR TESTS
+  # Tests for gitlab-ci-generator.nix functionality
+  # ============================================================================
+
+  # Import the generator for testing
+  generator = import ../gitlab-ci-generator.nix;
+
+  # Minimal attrmap for testing
+  minimalAttrMap = builtins.toJSON {
+    attrMap = { "packages:hello" = "abc123-hello.drv"; };
+    pkgDrvs = { "abc123-hello.drv" = "packages:hello"; };
+    deps = { "packages:hello" = [ ]; };
+  };
+
+  generatorTestsList = [
+    # Test 1: Empty gitlabConfigJson produces valid output
+    (let
+      result = generator {
+        inherit lib;
+        system = "x86_64-linux";
+        attrMapJson = minimalAttrMap;
+        gitlabConfigJson = "{}";
+      };
+    in {
+      name = "generator:empty-gitlab-config";
+      success = result ? stages && result ? "packages:hello";
+      message = if result ? stages && result ? "packages:hello" then
+        "generator:empty-gitlab-config: PASS"
+      else
+        "generator:empty-gitlab-config: FAIL - missing expected keys";
+    })
+
+    # Test 2: Custom stages override default
+    (let
+      result = generator {
+        inherit lib;
+        system = "x86_64-linux";
+        attrMapJson = minimalAttrMap;
+        gitlabConfigJson =
+          builtins.toJSON { stages = [ "build" "test" "validate" "deploy" ]; };
+      };
+    in {
+      name = "generator:custom-stages";
+      success = result.stages == [ "build" "test" "validate" "deploy" ];
+      message = if result.stages == [ "build" "test" "validate" "deploy" ] then
+        "generator:custom-stages: PASS"
+      else
+        "generator:custom-stages: FAIL - stages = ${
+          builtins.toJSON result.stages
+        }";
+    })
+
+    # Test 3: Custom jobs are added
+    (let
+      result = generator {
+        inherit lib;
+        system = "x86_64-linux";
+        attrMapJson = minimalAttrMap;
+        gitlabConfigJson = builtins.toJSON {
+          deploy-staging = {
+            stage = "deploy";
+            script = [ "nix run .#staging" ];
+          };
+        };
+      };
+    in {
+      name = "generator:custom-jobs";
+      success = result ? deploy-staging && result.deploy-staging.stage
+        == "deploy";
+      message = if result ? deploy-staging && result.deploy-staging.stage
+      == "deploy" then
+        "generator:custom-jobs: PASS"
+      else
+        "generator:custom-jobs: FAIL - deploy-staging not found or wrong";
+    })
+
+    # Test 4: Complex gitlab config with rules (like forme uses)
+    (let
+      result = generator {
+        inherit lib;
+        system = "x86_64-linux";
+        attrMapJson = minimalAttrMap;
+        gitlabConfigJson = builtins.toJSON {
+          stages = [ "build" "test" "validate" "deploy" ];
+          deploy-staging = {
+            stage = "deploy";
+            script = [ "nix run .#staging -L" ];
+            rules = [{ "if" = ''$CI_COMMIT_BRANCH == "staging"''; }];
+          };
+          deploy-prod = {
+            stage = "deploy";
+            script = [ "nix run .#prod -L" ];
+            rules = [{ "if" = ''$CI_COMMIT_BRANCH == "prod"''; }];
+          };
+        };
+      };
+    in {
+      name = "generator:forme-style-config";
+      success = result ? deploy-staging && result ? deploy-prod
+        && result.deploy-staging ? rules
+        && builtins.length result.deploy-staging.rules == 1
+        && result.deploy-staging.rules
+        == [{ "if" = ''$CI_COMMIT_BRANCH == "staging"''; }];
+      message = if result ? deploy-staging && result ? deploy-prod
+      && result.deploy-staging ? rules && result.deploy-staging.rules
+      == [{ "if" = ''$CI_COMMIT_BRANCH == "staging"''; }] then
+        "generator:forme-style-config: PASS"
+      else
+        "generator:forme-style-config: FAIL - got ${
+          builtins.toJSON (result.deploy-staging or "missing")
+        }";
+    })
+
+    # Test 5: Nested quotes in JSON are preserved
+    (let
+      result = generator {
+        inherit lib;
+        system = "x86_64-linux";
+        attrMapJson = minimalAttrMap;
+        gitlabConfigJson = builtins.toJSON {
+          my-job = {
+            script = [ ''echo "hello \"world\""'' "test with 'quotes'" ];
+          };
+        };
+      };
+    in {
+      name = "generator:nested-quotes";
+      success = result ? my-job && builtins.length result.my-job.script == 2;
+      message =
+        if result ? my-job && builtins.length result.my-job.script == 2 then
+          "generator:nested-quotes: PASS"
+        else
+          "generator:nested-quotes: FAIL";
+    })
+  ];
+
+  generatorTests = let
+    failures = builtins.filter (t: !t.success) generatorTestsList;
+    passes = builtins.filter (t: t.success) generatorTestsList;
+  in {
+    passed = builtins.length passes;
+    failed = builtins.length failures;
+    total = builtins.length generatorTestsList;
+    results = generatorTestsList;
+    summary = lib.concatStringsSep "\n" (map (t: t.message) generatorTestsList)
+      + "\n\n" + "Results: ${toString (builtins.length passes)}/${
+        toString (builtins.length generatorTestsList)
+      } passed";
+  };
+
 in {
   # Run remote flake tests (for CI against real projects)
   runTests = flakes:
@@ -1618,9 +1769,9 @@ in {
       } passed";
   };
 
-  # Run ALL tests (local + integration)
+  # Run ALL tests including generator tests
   runAllTests = let
-    allTests = localTests ++ integrationTests;
+    allTests = localTests ++ integrationTests ++ generatorTests.results;
     failures = builtins.filter (r: !r.success) allTests;
     passes = builtins.filter (r: r.success) allTests;
   in {
@@ -1633,13 +1784,20 @@ in {
     '' + lib.concatStringsSep "\n" (map (r: r.message) localTests) + "\n\n" + ''
       === Integration Tests ===
     '' + lib.concatStringsSep "\n" (map (r: r.message) integrationTests)
+      + "\n\n" + ''
+        === Generator Tests ===
+      '' + lib.concatStringsSep "\n" (map (r: r.message) generatorTests.results)
       + "\n\n" + "Total: ${toString (builtins.length passes)}/${
         toString (builtins.length allTests)
       } passed";
   };
 
+  # Run generator tests only
+  runGeneratorTests = generatorTests;
+
   # Individual test for debugging
-  inherit testFlake computeDeps assertPackagesDontNeedChecks matchDeps;
+  inherit testFlake computeDeps assertPackagesDontNeedChecks matchDeps
+    generatorTests;
 
   # Export fixtures for inspection
   fixtures = {

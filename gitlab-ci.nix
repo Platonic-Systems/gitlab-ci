@@ -92,7 +92,8 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
         }
       ' "$TMPDIR/drvkeys.json" > "$TMPDIR/attrmap.json"
 
-      GITLAB_CONFIG=$(${nix} eval --json "$FLAKE_URL#gitlab" 2>/dev/null || echo '{}')
+      # Write gitlab config to file to avoid quoting issues with embedded quotes
+      ${nix} eval --json "$FLAKE_URL#gitlab" 2>/dev/null > "$TMPDIR/gitlab.json" || echo '{}' > "$TMPDIR/gitlab.json"
 
       # Generate the final config using nix eval (pure computation, no build)
       CONFIG_JSON=$(${nix} eval --json --impure --expr "
@@ -103,7 +104,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
           lib = pkgs.lib;
           system = \"$SYSTEM\";
           attrMapJson = builtins.readFile $TMPDIR/attrmap.json;
-          gitlabConfigJson = \"$GITLAB_CONFIG\";
+          gitlabConfigJson = builtins.readFile $TMPDIR/gitlab.json;
         }
       ")
 
