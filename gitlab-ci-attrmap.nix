@@ -45,11 +45,11 @@ let
     else if builtins.elem key visited then
     # Already visited, avoid cycles
       [ ]
-    else if pkgDrvKeys ? ${key} then
-    # This is a package - it's a dependency, don't recurse further
+    else if depth > 0 && pkgDrvKeys ? ${key} then
+    # This is a package (and not the root) - it's a dependency, don't recurse further
       [ key ]
     else
-    # Not a package - recurse into its dependencies
+    # Not a package (or is the root) - recurse into its dependencies
       let
         immediateDeps = getDepsFromDrvPath drvPath;
         newVisited = visited ++ [ key ];
