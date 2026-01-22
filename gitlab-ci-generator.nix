@@ -3,7 +3,7 @@
 # Pure Nix function that generates GitLab CI config as an attribute set.
 # The result is serialized to JSON, then converted to YAML by the caller.
 #
-{ lib, system, attrMapJson, derivationsJson, }:
+{ lib, system, attrMapJson, derivationsJson, gitlabConfigJson ? "{}", }:
 
 let
   # attrMapJson: { "packages:foo": "<drv-key>", "checks:bar": "<drv-key>", ... }
@@ -64,7 +64,10 @@ let
   mkJob = jobName:
     let
       parsed = parseJobName jobName;
-      stage = if parsed.category == "checks" || parsed.category == "apps" then "test" else "build";
+      stage = if parsed.category == "checks" || parsed.category == "apps" then
+        "test"
+      else
+        "build";
       attr = ".#${parsed.category}.${system}.${parsed.name}";
       drvKey = attrMap.${jobName};
       needs = findNeeds drvKey;
@@ -87,18 +90,22 @@ let
   # All jobs as an attrset
   jobs = lib.listToAttrs (map mkJob (builtins.attrNames attrMap));
 
-in {
-  stages = [ "build" "test" "validate" ];
+  # Custom gitlab config from flake's `gitlab` output
+  gitlabConfig = builtins.fromJSON gitlabConfigJson;
 
-  variables = { NIX_CONFIG = "experimental-features = nix-command flakes"; };
-
-  "flake:show" = {
-    stage = "build";
-    script = [ "nix flake show --allow-import-from-derivation" ];
+  # Default config
+  defaultConfig = {
+    stages = [ "build" "test" "validate" ];
+    variables = { NIX_CONFIG = "experimental-features = nix-command flakes"; };
+    "flake:show" = {
+      stage = "build";
+      script = [ "nix flake show --allow-import-from-derivation" ];
+    };
+    "flake:check" = {
+      stage = "validate";
+      script = [ "nix flake check --print-build-logs" ];
+    };
   };
 
-  "flake:check" = {
-    stage = "validate";
-    script = [ "nix flake check --print-build-logs" ];
-  };
-} // jobs
+  # Merge order: defaults, then jobs, then custom gitlab config (custom wins)
+in defaultConfig // jobs // gitlabConfig

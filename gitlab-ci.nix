@@ -127,19 +127,24 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       echo "}"
     } > "$TMPDIR/attrmap.json"
 
-      echo "Generating .gitlab-ci.yml..." >&2
+    # Extract custom gitlab config from flake (if present)
+    GITLAB_CONFIG=$(${nix} eval --json .#gitlab 2>/dev/null || echo '{}')
+    echo "$GITLAB_CONFIG" > "$TMPDIR/gitlab.json"
 
-      ${nix} eval --json --impure --expr "
-        let
-          gen = import ${./gitlab-ci-generator.nix};
-          lib = import ${pkgs.path}/lib;
-        in gen {
-          inherit lib;
-          system = \"$SYSTEM\";
-          attrMapJson = builtins.readFile $TMPDIR/attrmap.json;
-          derivationsJson = builtins.readFile $TMPDIR/derivations.json;
-        }
-      " | ${yq} -P > "$TMPDIR/config.yml"
+    echo "Generating .gitlab-ci.yml..." >&2
+
+    ${nix} eval --json --impure --expr "
+      let
+        gen = import ${./gitlab-ci-generator.nix};
+        lib = import ${pkgs.path}/lib;
+      in gen {
+        inherit lib;
+        system = \"$SYSTEM\";
+        attrMapJson = builtins.readFile $TMPDIR/attrmap.json;
+        derivationsJson = builtins.readFile $TMPDIR/derivations.json;
+        gitlabConfigJson = builtins.readFile $TMPDIR/gitlab.json;
+      }
+    " | ${yq} -P > "$TMPDIR/config.yml"
 
       {
         cat <<'HEADER'
