@@ -76,6 +76,12 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
     # Function to get deps from a drv key (reads drv file, matches against known jobs)
     get_deps() {
       local drvkey="$1" selfname="$2"
+      
+      if [ -z "$drvkey" ]; then
+        echo "[]"
+        return
+      fi
+      
       local drvpath="/nix/store/$drvkey"
       
       if [ ! -f "$drvpath" ]; then
@@ -87,6 +93,8 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       local deps=()
       while IFS= read -r depkey; do
         [ -z "$depkey" ] && continue
+        # Validate depkey looks like a drv key before using as array subscript
+        [[ "$depkey" =~ ^[a-z0-9]{32}- ]] || continue
         local job="''${KEY_TO_JOB[$depkey]:-}"
         if [ -z "$job" ]; then
           local depname="''${depkey#*-}"
@@ -133,11 +141,14 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
 
     for name in "''${APPS[@]}"; do
       key=$(${jq} -r ".apps.\"$name\" // empty" "$TMPDIR/drvkeys.json")
-      # For apps, also check if the app itself is a package
-      app_is_pkg="''${KEY_TO_JOB[$key]:-}"
-      if [ -z "$app_is_pkg" ]; then
-        appname="''${key#*-}"
-        app_is_pkg="''${NAME_TO_JOB[$appname]:-}"
+      app_is_pkg=""
+      if [ -n "$key" ]; then
+        # For apps, also check if the app itself is a package
+        app_is_pkg="''${KEY_TO_JOB[$key]:-}"
+        if [ -z "$app_is_pkg" ]; then
+          appname="''${key#*-}"
+          app_is_pkg="''${NAME_TO_JOB[$appname]:-}"
+        fi
       fi
       deps=$(get_deps "$key" "apps:$name")
       # Add the app's own package if it matches
