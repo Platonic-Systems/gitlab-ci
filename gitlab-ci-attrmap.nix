@@ -57,12 +57,13 @@ let
       (dep: collectPackageDeps "/nix/store/${dep}" (depth + 1) newVisited)
       immediateDeps;
 
-  # Get all transitive package dependencies for a derivation
+  # Get all transitive package dependencies for a derivation (excluding self)
   getAllPackageDeps = drv:
     let
       drvPath = builtins.unsafeDiscardStringContext (toString drv.drvPath);
+      selfKey = lib.removePrefix "/nix/store/" drvPath;
       allDeps = collectPackageDeps drvPath 0 [ ];
-    in lib.unique allDeps;
+    in lib.filter (d: d != selfKey) (lib.unique allDeps);
 
   # Get all transitive package dependencies from a drv path
   getAllPackageDepsFromPath = drvPath:
