@@ -94,7 +94,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       }
       
       # BFS to collect transitive deps up to max depth
-      MAX_DEPTH=4
+      MAX_DEPTH=3
       
       get_transitive_deps() {
         local start="$1"
