@@ -15,20 +15,13 @@ let
   # pkgDrvs: { "<drv-key>": "packages:foo", ... } - reverse map for packages only
   pkgDrvs = attrMapData.pkgDrvs or { };
 
-  # deps: { "packages:foo": ["<drv-key>", ...], ... } - dependencies per job
+  # deps: { "packages:foo": ["packages:bar", "checks:baz"], ... } - job dependencies
   jobDeps = attrMapData.deps or { };
 
-  # Find which packages a job depends on
+  # Get job dependencies (already resolved to job names by shell script)
   findNeeds = jobName:
-    let
-      deps = jobDeps.${jobName} or [ ];
-      # Filter to only deps that are flake packages
-      pkgDeps = lib.filter (d:
-        let stripped = lib.removePrefix "/nix/store/" d;
-        in pkgDrvs ? ${stripped}) deps;
-      # Map to job names
-      needs = map (d: pkgDrvs.${lib.removePrefix "/nix/store/" d}) pkgDeps;
-    in lib.sort lib.lessThan (lib.unique needs);
+    let deps = jobDeps.${jobName} or [ ];
+    in lib.sort lib.lessThan (lib.unique deps);
 
   # Parse job name to get category/name
   parseJobName = jobName:
