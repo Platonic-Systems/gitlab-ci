@@ -180,17 +180,18 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
     # Get gitlab config
     GITLAB_CONFIG=$(${nix} eval --json "$FLAKE_URL#gitlab" 2>/dev/null || echo '{}')
 
-    # Build final yaml
-    RESULT=$(${nix} build --no-link --print-out-paths --impure --expr "
-      let
-        pkgs = import ${pkgs.path} { system = \"$SYSTEM\"; };
-        gen = import ${generatorNix};
-        config = gen {
-          lib = pkgs.lib;
-          system = \"$SYSTEM\";
-          attrMapJson = builtins.readFile $TMPDIR/attrmap.json;
-          gitlabConfigJson = $GITLAB_CONFIG;
-        };
+  # Build final yaml
+  ATTRMAP_JSON=$(cat "$TMPDIR/attrmap.json")
+  RESULT=$(${nix} build --no-link --print-out-paths --impure --expr "
+    let
+      pkgs = import ${pkgs.path} { system = \"$SYSTEM\"; };
+      gen = import ${generatorNix};
+      config = gen {
+        lib = pkgs.lib;
+        system = \"$SYSTEM\";
+        attrMapJson = '''$ATTRMAP_JSON''';
+        gitlabConfigJson = '''$GITLAB_CONFIG''';
+      };
       in pkgs.runCommand \"gitlab-ci.yml\" {
         nativeBuildInputs = [ pkgs.yq-go ];
         passAsFile = [ \"configJson\" ];
