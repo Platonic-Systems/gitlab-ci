@@ -33,10 +33,11 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
 
     # Build the attrmap and gitlab-ci.yml in a single cached derivation
     echo "Building gitlab-ci.yml..." >&2
+    FLAKE_URL="git+file://$(pwd)"
     RESULT=$(${nix} build --no-link --print-out-paths --impure --expr "
       let
         pkgs = import ${pkgs.path} { system = \"$SYSTEM\"; };
-        flake = builtins.getFlake \"git+file://\$(pwd)\";
+        flake = builtins.getFlake \"$FLAKE_URL\";
         
         # Import the attrmap generator
         mkAttrMap = import ${attrMapperNix} {
