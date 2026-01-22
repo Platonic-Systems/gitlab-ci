@@ -57,16 +57,14 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       declare -A KEY_TO_JOB=([_dummy_]=1)
       declare -A NAME_TO_JOB=([_dummy_]=1)
 
-      echo "Populating lookup tables from ''${#PACKAGES[@]} packages and ''${#CHECKS[@]} checks..." >&2
-      for name in "''${PACKAGES[@]}"; do
-        key=$(${jq} -r ".packages.\"$name\" // empty" "$TMPDIR/drvkeys.json")
-        echo "  packages:$name -> $key" >&2
-        if [ -n "$key" ]; then
-          KEY_TO_JOB["$key"]="packages:$name"
-          drvname="''${key#*-}"
-          NAME_TO_JOB["$drvname"]="packages:$name"
-        fi
-      done
+    for name in "''${PACKAGES[@]}"; do
+      key=$(${jq} -r ".packages.\"$name\" // empty" "$TMPDIR/drvkeys.json")
+      if [ -n "$key" ]; then
+        KEY_TO_JOB["$key"]="packages:$name"
+        drvname="''${key#*-}"
+        NAME_TO_JOB["$drvname"]="packages:$name"
+      fi
+    done
 
       for name in "''${CHECKS[@]}"; do
         key=$(${jq} -r ".checks.\"$name\" // empty" "$TMPDIR/drvkeys.json")
@@ -77,39 +75,57 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
         fi
       done
 
-      # Recursive function to collect all transitive drv deps up to max depth
-      # Uses memoization via SEEN_DRVS to avoid re-reading the same drv
-      declare -A SEEN_DRVS=([_dummy_]=1)
-      MAX_DEPTH=5
+      # Build global cache of drv -> direct deps (read each drv only once)
+      declare -A DRV_DEPS_CACHE=([_dummy_]="")
       
-      get_all_deps() {
-        local drvkey="$1" depth="$2"
-        
-        # Base cases - use explicit return 0 to avoid set -e issues
-        [ -z "$drvkey" ] && return 0
-        [ "$depth" -gt "$MAX_DEPTH" ] && return 0
-        [[ "$drvkey" =~ ^[a-z0-9]{32}- ]] || return 0
-        [ -n "''${SEEN_DRVS[$drvkey]:-}" ] && return 0
-        
-        SEEN_DRVS["$drvkey"]=1
-        
+      get_direct_deps() {
+        local drvkey="$1"
+        if [ -n "''${DRV_DEPS_CACHE[$drvkey]+x}" ]; then
+          echo "''${DRV_DEPS_CACHE[$drvkey]}"
+          return 0
+        fi
         local drvpath="/nix/store/$drvkey"
-        [ ! -f "$drvpath" ] && return 0
-        
-        # Get direct deps
-        local subdeps
-        subdeps=$(grep -oE '[a-z0-9]{32}-[^"]+\.drv' "$drvpath" 2>/dev/null | sort -u) || true
-        
-        local depkey
-        for depkey in $subdeps; do
-          [ -z "$depkey" ] && continue
-          # Recurse into deps
-          get_all_deps "$depkey" $((depth + 1)) || true
-        done
-        return 0
+        local deps=""
+        if [ -f "$drvpath" ]; then
+          deps=$(grep -oE '[a-z0-9]{32}-[^"]+\.drv' "$drvpath" 2>/dev/null | sort -u | tr '\n' ' ') || true
+        fi
+        DRV_DEPS_CACHE["$drvkey"]="$deps"
+        echo "$deps"
       }
       
-      # Function to get deps from a drv key (reads drv files recursively, matches against known jobs)
+      # BFS to collect transitive deps up to max depth
+      MAX_DEPTH=4
+      
+      get_transitive_deps() {
+        local start="$1"
+        local -A seen=([_dummy_]=1)
+        local queue=("$start")
+        local depth=0
+        
+        while [ "$depth" -lt "$MAX_DEPTH" ] && [ ''${#queue[@]} -gt 0 ]; do
+          local next_queue=()
+          for drvkey in "''${queue[@]}"; do
+            [ -z "$drvkey" ] && continue
+            [[ "$drvkey" =~ ^[a-z0-9]{32}- ]] || continue
+            [ -n "''${seen[$drvkey]+x}" ] && continue
+            seen["$drvkey"]=1
+            
+            local deps
+            deps=$(get_direct_deps "$drvkey")
+            for dep in $deps; do
+              [ -z "$dep" ] && continue
+              [ -z "''${seen[$dep]+x}" ] && next_queue+=("$dep")
+            done
+          done
+          queue=("''${next_queue[@]}")
+          depth=$((depth + 1))
+        done
+        
+        # Return all seen keys
+        echo "''${!seen[*]}"
+      }
+      
+      # Function to get deps from a drv key
       get_deps() {
         local drvkey="$1" selfname="$2"
         
@@ -118,20 +134,15 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
           return
         fi
         
-        # Reset memoization for this job (keep dummy for set -u)
-        SEEN_DRVS=([_dummy_]=1)
+        # Get transitive deps
+        local all_deps
+        all_deps=$(get_transitive_deps "$drvkey")
         
-        # Collect all transitive deps
-        get_all_deps "$drvkey" 0
-        
-        echo "  $selfname: collected ''${#SEEN_DRVS[@]} drvs" >&2
-        
-        # Match collected deps against known jobs
+        # Match against known jobs
         local deps=()
-        local matched=0
-        for depkey in "''${!SEEN_DRVS[@]}"; do
+        for depkey in $all_deps; do
           [ "$depkey" = "$drvkey" ] && continue  # Skip self
-          [ "$depkey" = "_dummy_" ] && continue  # Skip dummy
+          [ "$depkey" = "_dummy_" ] && continue
           local job="''${KEY_TO_JOB[$depkey]:-}"
           if [ -z "$job" ]; then
             local depname="''${depkey#*-}"
@@ -139,22 +150,18 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
           fi
           if [ -n "$job" ] && [ "$job" != "$selfname" ]; then
             deps+=("$job")
-            matched=$((matched + 1))
           fi
         done
-        echo "    -> matched $matched jobs: ''${deps[*]:-none}" >&2
         
         # Output as JSON array
         printf '%s\n' "''${deps[@]}" | ${jq} -R -s -c 'split("\n") | map(select(. != "")) | unique | sort'
       }
 
-      # Remove dummies before counting
+      # Remove dummies
       unset "KEY_TO_JOB[_dummy_]"
       unset "NAME_TO_JOB[_dummy_]"
       
-      echo "Building job list..." >&2
-      echo "KEY_TO_JOB has ''${#KEY_TO_JOB[@]} entries" >&2
-      echo "NAME_TO_JOB has ''${#NAME_TO_JOB[@]} entries" >&2
+      echo "Building job list (''${#KEY_TO_JOB[@]} known packages/checks)..." >&2
 
       # Build jobs array
       echo "[" > "$TMPDIR/jobs.json"
@@ -171,7 +178,6 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       for name in "''${CHECKS[@]}"; do
         key=$(${jq} -r ".checks.\"$name\" // empty" "$TMPDIR/drvkeys.json")
         deps=$(get_deps "$key" "checks:$name")
-        echo "    deps JSON: $deps" >&2
         $first || echo "," >> "$TMPDIR/jobs.json"
         first=false
         echo "{\"name\":\"checks:$name\",\"key\":\"$key\",\"needs\":$deps}" >> "$TMPDIR/jobs.json"
