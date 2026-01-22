@@ -128,6 +128,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
         
         # Match collected deps against known jobs
         local deps=()
+        local matched=0
         for depkey in "''${!SEEN_DRVS[@]}"; do
           [ "$depkey" = "$drvkey" ] && continue  # Skip self
           [ "$depkey" = "_dummy_" ] && continue  # Skip dummy
@@ -138,8 +139,10 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
           fi
           if [ -n "$job" ] && [ "$job" != "$selfname" ]; then
             deps+=("$job")
+            matched=$((matched + 1))
           fi
         done
+        echo "    -> matched $matched jobs" >&2
         
         # Output as JSON array
         printf '%s\n' "''${deps[@]}" | ${jq} -R -s -c 'split("\n") | map(select(. != "")) | unique | sort'
