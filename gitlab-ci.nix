@@ -103,7 +103,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
           lib = pkgs.lib;
           system = \"$SYSTEM\";
           attrMapJson = builtins.readFile $TMPDIR/attrmap.json;
-          gitlabConfigJson = '''$GITLAB_CONFIG''';
+          gitlabConfigJson = \"$GITLAB_CONFIG\";
         }
       ")
 
