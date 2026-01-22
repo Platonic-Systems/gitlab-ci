@@ -68,10 +68,17 @@ let
       attr = ".#${parsed.category}.${system}.${parsed.name}";
       drvKey = attrMap.${jobName};
       needs = findNeeds drvKey;
-      baseJob = {
-        inherit stage;
-        script = [ "nix build ${attr} --no-link --print-build-logs" ];
-      };
+      # Apps need special handling: some have buildable .program derivations,
+      # others have string paths with context pointing to another derivation.
+      # Try direct build first, fall back to extracting drv from string context.
+      script = if parsed.category == "apps" then
+        [
+          ''
+            nix build ${attr}.program --no-link --print-build-logs 2>/dev/null || nix build --no-link --print-build-logs "$(nix eval --raw --impure --expr 'builtins.head (builtins.attrNames (builtins.getContext (builtins.getFlake (toString ./.)).${parsed.category}.${system}.${parsed.name}.program))')"''
+        ]
+      else
+        [ "nix build ${attr} --no-link --print-build-logs" ];
+      baseJob = { inherit stage script; };
     in {
       name = jobName;
       value = if needs == [ ] then baseJob else baseJob // { inherit needs; };

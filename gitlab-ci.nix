@@ -63,10 +63,10 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
           ${pkgs.lib.toUpper cat}=()
             extract_names ${cat} ${pkgs.lib.toUpper cat}'') categories
       }
-    # Apps are excluded - they're just wrappers around packages which are already built
-    # and nix build doesn't work on app.program (string context issues)
+    APPS=()
+    extract_names apps APPS
 
-    # Build list of all attrs (apps excluded - their .program is a string, not a derivation)
+    # Build list of all attrs for batch derivation query (apps excluded - handled separately)
     ATTRS=()
     ${
       pkgs.lib.concatMapStringsSep "\n  " (cat:
@@ -96,6 +96,11 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
         (cat: ''add_entries ${cat} "''${${pkgs.lib.toUpper cat}[@]}"'')
         categories
       }
+      # Add apps with null drv keys (no dependency tracking)
+      for name in "''${APPS[@]}"; do
+        [ "$FIRST" = true ] && FIRST=false || echo ","
+        printf '  "apps:%s": null' "$name"
+      done
       echo ""
       echo "}"
     } > "$TMPDIR/attrmap.json"
