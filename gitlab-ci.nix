@@ -34,19 +34,13 @@ let
       shift
       local name
       for name in "$@"; do
-        if [ "$category" = "apps" ]; then
-          # Apps have string program attrs, not derivations - add without drv key
+        local attr=".#$category.$SYSTEM.$name"
+        ${nix} derivation show "$attr" > "$TMPDIR/drv.json" 2>/dev/null || continue
+        local key
+        key=$(${jq} -r '(if .derivations then .derivations else . end) | keys[0] | gsub("/nix/store/"; "") // empty' < "$TMPDIR/drv.json" 2>/dev/null || true)
+        if [ -n "$key" ]; then
           [ "$FIRST" = true ] && FIRST=false || echo ","
-          printf '  "%s:%s": null' "$category" "$name"
-        else
-          local attr=".#$category.$SYSTEM.$name"
-          ${nix} derivation show "$attr" > "$TMPDIR/drv.json" 2>/dev/null || continue
-          local key
-          key=$(${jq} -r '(if .derivations then .derivations else . end) | keys[0] | gsub("/nix/store/"; "") // empty' < "$TMPDIR/drv.json" 2>/dev/null || true)
-          if [ -n "$key" ]; then
-            [ "$FIRST" = true ] && FIRST=false || echo ","
-            printf '  "%s:%s": "%s"' "$category" "$name" "$key"
-          fi
+          printf '  "%s:%s": "%s"' "$category" "$name" "$key"
         fi
       done
     }
@@ -69,8 +63,8 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
           ${pkgs.lib.toUpper cat}=()
             extract_names ${cat} ${pkgs.lib.toUpper cat}'') categories
       }
-      APPS=()
-      extract_names apps APPS
+    # Apps are excluded - they're just wrappers around packages which are already built
+    # and nix build doesn't work on app.program (string context issues)
 
     # Build list of all attrs (apps excluded - their .program is a string, not a derivation)
     ATTRS=()
@@ -93,19 +87,18 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       echo '{"derivations":{}}' > "$TMPDIR/derivations.json"
     fi
 
-      echo "Building attr -> derivation mapping..." >&2
-      {
-        echo "{"
-        FIRST=true
-        ${
-          pkgs.lib.concatMapStringsSep "\n    "
-          (cat: ''add_entries ${cat} "''${${pkgs.lib.toUpper cat}[@]}"'')
-          categories
-        }
-        add_entries apps "''${APPS[@]}"
-        echo ""
-        echo "}"
-      } > "$TMPDIR/attrmap.json"
+    echo "Building attr -> derivation mapping..." >&2
+    {
+      echo "{"
+      FIRST=true
+      ${
+        pkgs.lib.concatMapStringsSep "\n    "
+        (cat: ''add_entries ${cat} "''${${pkgs.lib.toUpper cat}[@]}"'')
+        categories
+      }
+      echo ""
+      echo "}"
+    } > "$TMPDIR/attrmap.json"
 
       echo "Generating .gitlab-ci.yml..." >&2
 

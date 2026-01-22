@@ -65,9 +65,7 @@ let
     let
       parsed = parseJobName jobName;
       stage = if parsed.category == "checks" then "test" else "build";
-      # Apps need .program suffix to build
-      attrSuffix = if parsed.category == "apps" then ".program" else "";
-      attr = ".#${parsed.category}.${system}.${parsed.name}${attrSuffix}";
+      attr = ".#${parsed.category}.${system}.${parsed.name}";
       drvKey = attrMap.${jobName};
       needs = findNeeds drvKey;
       baseJob = {
