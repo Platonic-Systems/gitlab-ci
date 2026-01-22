@@ -15,20 +15,30 @@ let
   # Categories that are direct derivations
   categories = [ "packages" "checks" "devShells" ];
 
-  # Generate the jq extraction for all categories
-  extractNames = cat:
-    ''$(echo "$OUTPUTS_JSON" | ${jq} -r ".${cat}.\"$SYSTEM\" // {} | keys[]")'';
+  # Shell function to extract names as array
+  extractToArray = ''
+    extract_names() {
+      local category="$1"
+      local -n arr="$2"
+      local name
+      while IFS= read -r name; do
+        [ -n "$name" ] && arr+=("$name")
+      done < <(echo "$OUTPUTS_JSON" | ${jq} -r ".$category.\"$SYSTEM\" // {} | keys[]")
+    }
+  '';
 
   # Shell function to add entries for a category
   addEntries = ''
     add_entries() {
       local category="$1"
       shift
+      local name
       for name in "$@"; do
         # Apps need .program suffix for derivation show
         local attr=".#$category.$SYSTEM.$name"
         [ "$category" = "apps" ] && attr="$attr.program"
         ${nix} derivation show "$attr" > "$TMPDIR/drv.json" 2>/dev/null || continue
+        local key
         key=$(${jq} -r '(if .derivations then .derivations else . end) | keys[0] | gsub("/nix/store/"; "") // empty' < "$TMPDIR/drv.json" 2>/dev/null || true)
         if [ -n "$key" ]; then
           [ "$FIRST" = true ] && FIRST=false || echo ","
@@ -39,70 +49,73 @@ let
   '';
 
 in pkgs.writeShellScript "generate-gitlab-ci" ''
-    set -euo pipefail
+      set -euo pipefail
 
-    SYSTEM=$(${nix} eval --raw --impure --expr 'builtins.currentSystem')
-    echo "Querying flake outputs for $SYSTEM..." >&2
+      SYSTEM=$(${nix} eval --raw --impure --expr 'builtins.currentSystem')
+      echo "Querying flake outputs for $SYSTEM..." >&2
 
-    OUTPUTS_JSON=$(${nix} flake show --json --allow-import-from-derivation 2>/dev/null)
+      OUTPUTS_JSON=$(${nix} flake show --json --allow-import-from-derivation 2>/dev/null)
 
-    # Extract names for each category
-    ${
-      pkgs.lib.concatMapStringsSep "\n  "
-      (cat: "${pkgs.lib.toUpper cat}=${extractNames cat}") categories
-    }
-    APPS=${extractNames "apps"}
+      ${extractToArray}
+      ${addEntries}
 
-    # Build list of all attrs (apps need .program suffix)
-    ATTRS=""
-    ${
-      pkgs.lib.concatMapStringsSep "\n  " (cat:
-        ''
-          for name in ''$${
-            pkgs.lib.toUpper cat
-          }; do ATTRS="$ATTRS .#${cat}.$SYSTEM.$name"; done'') categories
-    }
-    for name in $APPS; do ATTRS="$ATTRS .#apps.$SYSTEM.$name.program"; done
-
-    echo "Querying derivation info for $(echo $ATTRS | wc -w) outputs..." >&2
-
-    TMPDIR=$(mktemp -d)
-    trap 'rm -rf "$TMPDIR"' EXIT
-
-    # shellcheck disable=SC2086
-    ${nix} derivation show $ATTRS 2>/dev/null > "$TMPDIR/derivations.json"
-
-    ${addEntries}
-
-    echo "Building attr -> derivation mapping..." >&2
-    {
-      echo "{"
-      FIRST=true
+      # Extract names for each category into arrays
       ${
-        pkgs.lib.concatMapStringsSep "\n    "
-        (cat: "add_entries ${cat} \$${pkgs.lib.toUpper cat}") categories
+        pkgs.lib.concatMapStringsSep "\n  " (cat: ''
+          ${pkgs.lib.toUpper cat}=()
+            extract_names ${cat} ${pkgs.lib.toUpper cat}'') categories
       }
-      add_entries apps $APPS
-      echo ""
-      echo "}"
-    } > "$TMPDIR/attrmap.json"
+      APPS=()
+      extract_names apps APPS
 
-    echo "Generating .gitlab-ci.yml..." >&2
-
-    ${nix} eval --json --impure --expr "
-      let
-        gen = import ${./gitlab-ci-generator.nix};
-        lib = import ${pkgs.path}/lib;
-      in gen {
-        inherit lib;
-        system = \"$SYSTEM\";
-        attrMapJson = builtins.readFile $TMPDIR/attrmap.json;
-        derivationsJson = builtins.readFile $TMPDIR/derivations.json;
+      # Build list of all attrs (apps need .program suffix)
+      ATTRS=()
+      ${
+        pkgs.lib.concatMapStringsSep "\n  " (cat:
+          ''
+            for name in "''${${
+              pkgs.lib.toUpper cat
+            }[@]}"; do ATTRS+=(".#${cat}.$SYSTEM.$name"); done'') categories
       }
-    " | ${yq} -P > "$TMPDIR/config.yml"
+      for name in "''${APPS[@]}"; do ATTRS+=(".#apps.$SYSTEM.$name.program"); done
 
-    {
-      cat <<'HEADER'
+      echo "Querying derivation info for ''${#ATTRS[@]} outputs..." >&2
+
+      TMPDIR=$(mktemp -d)
+      trap 'rm -rf "$TMPDIR"' EXIT
+
+      ${nix} derivation show "''${ATTRS[@]}" 2>/dev/null > "$TMPDIR/derivations.json"
+
+      echo "Building attr -> derivation mapping..." >&2
+      {
+        echo "{"
+        FIRST=true
+        ${
+          pkgs.lib.concatMapStringsSep "\n    "
+          (cat: ''add_entries ${cat} "''${${pkgs.lib.toUpper cat}[@]}"'')
+          categories
+        }
+        add_entries apps "''${APPS[@]}"
+        echo ""
+        echo "}"
+      } > "$TMPDIR/attrmap.json"
+
+      echo "Generating .gitlab-ci.yml..." >&2
+
+      ${nix} eval --json --impure --expr "
+        let
+          gen = import ${./gitlab-ci-generator.nix};
+          lib = import ${pkgs.path}/lib;
+        in gen {
+          inherit lib;
+          system = \"$SYSTEM\";
+          attrMapJson = builtins.readFile $TMPDIR/attrmap.json;
+          derivationsJson = builtins.readFile $TMPDIR/derivations.json;
+        }
+      " | ${yq} -P > "$TMPDIR/config.yml"
+
+      {
+        cat <<'HEADER'
   # =============================================================================
   # GitLab CI Configuration
   # Generated by: nix run .#gitlab-ci
@@ -110,6 +123,6 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
   # =============================================================================
 
   HEADER
-      cat "$TMPDIR/config.yml"
-    }
+        cat "$TMPDIR/config.yml"
+      }
 ''
