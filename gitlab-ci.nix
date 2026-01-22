@@ -124,6 +124,8 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
         # Collect all transitive deps
         get_all_deps "$drvkey" 0
         
+        echo "  $selfname: collected ''${#SEEN_DRVS[@]} drvs" >&2
+        
         # Match collected deps against known jobs
         local deps=()
         for depkey in "''${!SEEN_DRVS[@]}"; do
