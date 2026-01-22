@@ -3,12 +3,7 @@
 # Pure Nix function that generates GitLab CI config as an attribute set.
 # The result is serialized to JSON, then converted to YAML by the caller.
 #
-{
-  lib,
-  system,
-  attrMapJson,
-  derivationsJson,
-}:
+{ lib, system, attrMapJson, derivationsJson, }:
 
 let
   # attrMapJson: { "packages:foo": "<drv-key>", "checks:bar": "<drv-key>", ... }
@@ -18,41 +13,29 @@ let
   rawDerivations = builtins.fromJSON derivationsJson;
 
   # Normalize to consistent format with drv keys (strip /nix/store/ if present)
-  drvs =
-    let
-      raw = rawDerivations.derivations or rawDerivations;
-      stripPrefix = k: lib.removePrefix "/nix/store/" k;
-    in
-    lib.mapAttrs' (k: v: {
-      name = stripPrefix k;
-      value = v;
-    }) raw;
+  drvs = let
+    raw = rawDerivations.derivations or rawDerivations;
+    stripPrefix = k: lib.removePrefix "/nix/store/" k;
+  in lib.mapAttrs' (k: v: {
+    name = stripPrefix k;
+    value = v;
+  }) raw;
 
   # Category predicates
   isPackage = name: lib.hasPrefix "packages:" name;
 
   # Build reverse map: drv key -> job name (only for packages)
-  packageDrvToJob = lib.listToAttrs (
-    lib.concatMap (
-      jobName:
-      let
-        drvKey = attrMap.${jobName};
-      in
-      if drvKey == null then
-        [ ]
-      else
-        [
-          {
-            name = drvKey;
-            value = jobName;
-          }
-        ]
-    ) (builtins.filter isPackage (builtins.attrNames attrMap))
-  );
+  packageDrvToJob = lib.listToAttrs (lib.concatMap (jobName:
+    let drvKey = attrMap.${jobName};
+    in if drvKey == null then
+      [ ]
+    else [{
+      name = drvKey;
+      value = jobName;
+    }]) (builtins.filter isPackage (builtins.attrNames attrMap)));
 
   # Get input drv keys for a derivation
-  getInputDrvs =
-    drvKey:
+  getInputDrvs = drvKey:
     if drvKey == null || !(drvs ? ${drvKey}) then
       [ ]
     else
@@ -60,44 +43,38 @@ let
         drv = drvs.${drvKey};
         inputDrvs = drv.inputs.drvs or drv.inputDrvs or { };
         inputKeys = builtins.attrNames inputDrvs;
-      in
-      map (k: lib.removePrefix "/nix/store/" k) inputKeys;
+      in map (k: lib.removePrefix "/nix/store/" k) inputKeys;
 
   # Find which packages a derivation depends on
-  findNeeds =
-    drvKey:
+  findNeeds = drvKey:
     let
       inputs = getInputDrvs drvKey;
       needs = builtins.filter (i: packageDrvToJob ? ${i}) inputs;
-    in
-    lib.unique (map (i: packageDrvToJob.${i}) needs);
+    in lib.unique (map (i: packageDrvToJob.${i}) needs);
 
   # Parse job name to get category/name
-  parseJobName =
-    jobName:
-    let
-      parts = lib.splitString ":" jobName;
-    in
-    {
+  parseJobName = jobName:
+    let parts = lib.splitString ":" jobName;
+    in {
       category = builtins.elemAt parts 0;
       name = builtins.elemAt parts 1;
     };
 
   # Generate a single job as an attrset
-  mkJob =
-    jobName:
+  mkJob = jobName:
     let
       parsed = parseJobName jobName;
       stage = if parsed.category == "checks" then "test" else "build";
-      attr = ".#${parsed.category}.${system}.${parsed.name}";
+      # Apps need .program suffix to build
+      attrSuffix = if parsed.category == "apps" then ".program" else "";
+      attr = ".#${parsed.category}.${system}.${parsed.name}${attrSuffix}";
       drvKey = attrMap.${jobName};
       needs = findNeeds drvKey;
       baseJob = {
         inherit stage;
         script = [ "nix build ${attr} --no-link --print-build-logs" ];
       };
-    in
-    {
+    in {
       name = jobName;
       value = if needs == [ ] then baseJob else baseJob // { inherit needs; };
     };
@@ -105,17 +82,10 @@ let
   # All jobs as an attrset
   jobs = lib.listToAttrs (map mkJob (builtins.attrNames attrMap));
 
-in
-{
-  stages = [
-    "build"
-    "test"
-    "validate"
-  ];
+in {
+  stages = [ "build" "test" "validate" ];
 
-  variables = {
-    NIX_CONFIG = "experimental-features = nix-command flakes";
-  };
+  variables = { NIX_CONFIG = "experimental-features = nix-command flakes"; };
 
   "flake:show" = {
     stage = "build";
@@ -126,5 +96,4 @@ in
     stage = "validate";
     script = [ "nix flake check --print-build-logs" ];
   };
-}
-// jobs
+} // jobs

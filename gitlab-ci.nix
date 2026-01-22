@@ -12,7 +12,8 @@ let
   jq = "${pkgs.jq}/bin/jq";
   yq = "${pkgs.yq-go}/bin/yq";
 
-  categories = [ "packages" "checks" "devShells" "apps" ];
+  # Categories that are direct derivations
+  categories = [ "packages" "checks" "devShells" ];
 
   # Generate the jq extraction for all categories
   extractNames = cat:
@@ -24,7 +25,10 @@ let
       local category="$1"
       shift
       for name in "$@"; do
-        ${nix} derivation show ".#$category.$SYSTEM.$name" > "$TMPDIR/drv.json" 2>/dev/null || continue
+        # Apps need .program suffix for derivation show
+        local attr=".#$category.$SYSTEM.$name"
+        [ "$category" = "apps" ] && attr="$attr.program"
+        ${nix} derivation show "$attr" > "$TMPDIR/drv.json" 2>/dev/null || continue
         key=$(${jq} -r '(if .derivations then .derivations else . end) | keys[0] | gsub("/nix/store/"; "") // empty' < "$TMPDIR/drv.json" 2>/dev/null || true)
         if [ -n "$key" ]; then
           [ "$FIRST" = true ] && FIRST=false || echo ","
@@ -47,8 +51,9 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       pkgs.lib.concatMapStringsSep "\n  "
       (cat: "${pkgs.lib.toUpper cat}=${extractNames cat}") categories
     }
+    APPS=${extractNames "apps"}
 
-    # Build list of all attrs
+    # Build list of all attrs (apps need .program suffix)
     ATTRS=""
     ${
       pkgs.lib.concatMapStringsSep "\n  " (cat:
@@ -57,6 +62,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
             pkgs.lib.toUpper cat
           }; do ATTRS="$ATTRS .#${cat}.$SYSTEM.$name"; done'') categories
     }
+    for name in $APPS; do ATTRS="$ATTRS .#apps.$SYSTEM.$name.program"; done
 
     echo "Querying derivation info for $(echo $ATTRS | wc -w) outputs..." >&2
 
@@ -76,6 +82,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
         pkgs.lib.concatMapStringsSep "\n    "
         (cat: "add_entries ${cat} \$${pkgs.lib.toUpper cat}") categories
       }
+      add_entries apps $APPS
       echo ""
       echo "}"
     } > "$TMPDIR/attrmap.json"
