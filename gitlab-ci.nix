@@ -52,11 +52,14 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
     echo "Reading drv files for deps (parallel)..." >&2
 
     # Build lookup: drvkey -> jobname, drvname -> jobname
-    declare -A KEY_TO_JOB
-    declare -A NAME_TO_JOB
+    # Initialize with dummy to avoid set -u issues with empty arrays
+    declare -A KEY_TO_JOB=([_dummy_]=1)
+    declare -A NAME_TO_JOB=([_dummy_]=1)
 
+    echo "Populating lookup tables from ''${#PACKAGES[@]} packages and ''${#CHECKS[@]} checks..." >&2
     for name in "''${PACKAGES[@]}"; do
       key=$(${jq} -r ".packages.\"$name\" // empty" "$TMPDIR/drvkeys.json")
+      echo "  packages:$name -> $key" >&2
       if [ -n "$key" ]; then
         KEY_TO_JOB["$key"]="packages:$name"
         drvname="''${key#*-}"
@@ -75,7 +78,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
 
     # Recursive function to collect all transitive drv deps up to max depth
     # Uses memoization via SEEN_DRVS to avoid re-reading the same drv
-    declare -A SEEN_DRVS
+    declare -A SEEN_DRVS=([_dummy_]=1)
     MAX_DEPTH=5
     
     get_all_deps() {
@@ -114,8 +117,8 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
         return
       fi
       
-      # Reset memoization for this job
-      SEEN_DRVS=()
+      # Reset memoization for this job (keep dummy for set -u)
+      SEEN_DRVS=([_dummy_]=1)
       
       # Collect all transitive deps
       get_all_deps "$drvkey" 0
@@ -124,6 +127,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       local deps=()
       for depkey in "''${!SEEN_DRVS[@]}"; do
         [ "$depkey" = "$drvkey" ] && continue  # Skip self
+        [ "$depkey" = "_dummy_" ] && continue  # Skip dummy
         local job="''${KEY_TO_JOB[$depkey]:-}"
         if [ -z "$job" ]; then
           local depname="''${depkey#*-}"
@@ -138,6 +142,10 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       printf '%s\n' "''${deps[@]}" | ${jq} -R -s -c 'split("\n") | map(select(. != "")) | unique | sort'
     }
 
+    # Remove dummies before counting
+    unset "KEY_TO_JOB[_dummy_]"
+    unset "NAME_TO_JOB[_dummy_]"
+    
     echo "Building job list..." >&2
     echo "KEY_TO_JOB has ''${#KEY_TO_JOB[@]} entries" >&2
     echo "NAME_TO_JOB has ''${#NAME_TO_JOB[@]} entries" >&2
