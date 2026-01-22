@@ -53,13 +53,12 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
         gen = import ${generatorNix};
         gitlabConfig = flake.gitlab or {};
         
-        config = gen {
-          lib = pkgs.lib;
-          system = \"$SYSTEM\";
-          attrMapJson = builtins.toJSON mkAttrMap;
-          derivationsJson = \"{}\";
-          gitlabConfigJson = builtins.toJSON gitlabConfig;
-        };
+      config = gen {
+        lib = pkgs.lib;
+        system = \"$SYSTEM\";
+        attrMapJson = builtins.toJSON mkAttrMap;
+        gitlabConfigJson = builtins.toJSON gitlabConfig;
+      };
         
       in pkgs.runCommand \"gitlab-ci.yml\" {
         nativeBuildInputs = [ pkgs.yq-go ];

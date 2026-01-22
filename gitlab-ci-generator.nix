@@ -3,54 +3,32 @@
 # Pure Nix function that generates GitLab CI config as an attribute set.
 # The result is serialized to JSON, then converted to YAML by the caller.
 #
-{ lib, system, attrMapJson, derivationsJson, gitlabConfigJson ? "{}", }:
+{ lib, system, attrMapJson, gitlabConfigJson ? "{}" }:
 
 let
-  # attrMapJson: { "packages:foo": "<drv-key>", "checks:bar": "<drv-key>", ... }
-  attrMap = builtins.fromJSON attrMapJson;
+  # attrMapJson contains: { attrMap, pkgDrvs, deps }
+  attrMapData = builtins.fromJSON attrMapJson;
 
-  # derivationsJson: { "derivations": { "<drv-key>": { inputs: ... } } }
-  rawDerivations = builtins.fromJSON derivationsJson;
+  # attrMap: { "packages:foo": "<drv-key>", ... }
+  attrMap = attrMapData.attrMap or attrMapData;
 
-  # Normalize to consistent format with drv keys (strip /nix/store/ if present)
-  drvs = let
-    raw = rawDerivations.derivations or rawDerivations;
-    stripPrefix = k: lib.removePrefix "/nix/store/" k;
-  in lib.mapAttrs' (k: v: {
-    name = stripPrefix k;
-    value = v;
-  }) raw;
+  # pkgDrvs: { "<drv-key>": "packages:foo", ... } - reverse map for packages only
+  pkgDrvs = attrMapData.pkgDrvs or { };
 
-  # Category predicates
-  isPackage = name: lib.hasPrefix "packages:" name;
+  # deps: { "packages:foo": ["<drv-key>", ...], ... } - dependencies per job
+  jobDeps = attrMapData.deps or { };
 
-  # Build reverse map: drv key -> job name (only for packages)
-  packageDrvToJob = lib.listToAttrs (lib.concatMap (jobName:
-    let drvKey = attrMap.${jobName};
-    in if drvKey == null then
-      [ ]
-    else [{
-      name = drvKey;
-      value = jobName;
-    }]) (builtins.filter isPackage (builtins.attrNames attrMap)));
-
-  # Get input drv keys for a derivation
-  getInputDrvs = drvKey:
-    if drvKey == null || !(drvs ? ${drvKey}) then
-      [ ]
-    else
-      let
-        drv = drvs.${drvKey};
-        inputDrvs = drv.inputs.drvs or drv.inputDrvs or { };
-        inputKeys = builtins.attrNames inputDrvs;
-      in map (k: lib.removePrefix "/nix/store/" k) inputKeys;
-
-  # Find which packages a derivation depends on
-  findNeeds = drvKey:
+  # Find which packages a job depends on
+  findNeeds = jobName:
     let
-      inputs = getInputDrvs drvKey;
-      needs = builtins.filter (i: packageDrvToJob ? ${i}) inputs;
-    in lib.sort lib.lessThan (lib.unique (map (i: packageDrvToJob.${i}) needs));
+      deps = jobDeps.${jobName} or [ ];
+      # Filter to only deps that are flake packages
+      pkgDeps = lib.filter (d:
+        let stripped = lib.removePrefix "/nix/store/" d;
+        in pkgDrvs ? ${stripped}) deps;
+      # Map to job names
+      needs = map (d: pkgDrvs.${lib.removePrefix "/nix/store/" d}) pkgDeps;
+    in lib.sort lib.lessThan (lib.unique needs);
 
   # Parse job name to get category/name
   parseJobName = jobName:
@@ -72,7 +50,7 @@ let
         "build";
       attr = ".#${parsed.category}.${system}.${parsed.name}";
       drvKey = attrMap.${jobName};
-      needs = findNeeds drvKey;
+      needs = findNeeds jobName;
       # Apps need special handling: some have buildable .program derivations,
       # others have string paths with context pointing to another derivation.
       # Try direct build first, fall back to extracting drv from string context.
