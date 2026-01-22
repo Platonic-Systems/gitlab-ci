@@ -36,7 +36,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
     RESULT=$(${nix} build --no-link --print-out-paths --impure --expr "
       let
         pkgs = import ${pkgs.path} { system = \"$SYSTEM\"; };
-        flake = builtins.getFlake (toString ./.);
+        flake = builtins.getFlake \"git+file://\$(pwd)\";
         
         # Import the attrmap generator
         mkAttrMap = import ${attrMapperNix} {
