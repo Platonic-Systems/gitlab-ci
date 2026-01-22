@@ -100,9 +100,20 @@ let
     in lib.filter (d: d != selfKey) (lib.unique allDeps);
 
   # Get all transitive package dependencies from a drv path
+  # Also checks if the root drv itself is a package
   getAllPackageDepsFromPath = drvPath:
-    let allDeps = collectPackageDeps drvPath 0 [ ];
-    in lib.unique allDeps;
+    let
+      key = lib.removePrefix "/nix/store/" drvPath;
+      rootMatch = findPackageJob key;
+      rootPkg = if rootMatch != null then
+        [
+          (drvKey
+            flake.packages.${system}.${lib.removePrefix "packages:" rootMatch})
+        ]
+      else
+        [ ];
+      allDeps = collectPackageDeps drvPath 0 [ ];
+    in lib.unique (rootPkg ++ allDeps);
 
   # Build attrmap entry for a category derivation
   mkCategoryEntry = category: name:
