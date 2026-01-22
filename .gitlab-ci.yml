@@ -16,7 +16,6 @@ deploy:
     - echo deployed
   stage: deploy
 flake:check:
-  needs: []
   script:
     - nix flake check --print-build-logs
   stage: validate
