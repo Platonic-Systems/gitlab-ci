@@ -1,0 +1,17 @@
+stages:
+  - configure
+  - build
+
+configure:
+  stage: configure
+  script: nix run .#gitlab-ci > configured.yml
+  artifacts:
+    paths:
+      - configured.yml
+
+build:
+  stage: build
+  trigger:
+    include:
+      - artifact: configured.yml
+        job: configure
