@@ -142,7 +142,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
             matched=$((matched + 1))
           fi
         done
-        echo "    -> matched $matched jobs" >&2
+        echo "    -> matched $matched jobs: ''${deps[*]:-none}" >&2
         
         # Output as JSON array
         printf '%s\n' "''${deps[@]}" | ${jq} -R -s -c 'split("\n") | map(select(. != "")) | unique | sort'
