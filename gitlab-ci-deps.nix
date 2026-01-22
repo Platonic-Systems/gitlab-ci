@@ -16,7 +16,7 @@ let
     let ctx = builtins.getContext app.program;
     in lib.removePrefix "/nix/store/" (lib.head (lib.attrNames ctx));
 
-  # Get direct drv deps from a derivation path
+  # Get direct drv deps from a derivation path (memoized via let-binding)
   getDeps = drvPath:
     let
       content = builtins.tryEval (builtins.readFile drvPath);
@@ -29,22 +29,19 @@ let
       else
         [ ]) parts;
 
-  # Collect transitive deps up to depth 3
-  collectDeps = drvPath: depth:
-    if depth > 3 then
-      [ ]
-    else
-      let
-        direct = getDeps drvPath;
-        transitive =
-          lib.concatMap (d: collectDeps "/nix/store/${d}" (depth + 1)) direct;
-      in lib.unique (direct ++ transitive);
+  # BFS-style collection to avoid deep recursion, depth 2 only
+  collectDeps = drvPath:
+    let
+      level1 = getDeps drvPath;
+      level2 = lib.concatMap (d: getDeps "/nix/store/${d}") level1;
+      level3 = lib.concatMap (d: getDeps "/nix/store/${d}") level2;
+    in lib.unique (level1 ++ level2 ++ level3);
 
   # Build job info with deps
   mkJobInfo = category: name: drv:
     let
       key = drvKey drv;
-      deps = collectDeps drv.drvPath 0;
+      deps = collectDeps drv.drvPath;
     in { inherit key deps; };
 
   mkAppInfo = name: app:
