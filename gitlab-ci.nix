@@ -36,42 +36,28 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
     ${nix} eval --json --impure --expr "import ${depsNix} { flakeUrl = \"$FLAKE_URL\"; system = \"$SYSTEM\"; }" > "$TMPDIR/drvkeys.json"
 
     # Build lookup: drvkey -> jobname, drvname -> jobname
-    # Initialize with dummy to avoid set -u issues with empty arrays
+    # Build lookup table: drv key -> job name
+    # Order matters: later entries overwrite earlier for same drv.
+    # Process checks first, then packages (so packages win when same drv).
+    # Process 'default' last so it takes precedence over package aliases.
     declare -A KEY_TO_JOB=([_dummy_]=1)
-    declare -A NAME_TO_JOB=([_dummy_]=1)
 
-  # Build lookup tables. Order matters: later entries overwrite earlier for same drv.
-  # Process checks first, then packages (so packages win when same drv).
-  # Process 'default' last so it takes precedence over package aliases.
+    for name in "''${CHECKS[@]}"; do
+      key=$(${jq} -r ".checks.\"$name\".key // empty" "$TMPDIR/drvkeys.json")
+      [ -n "$key" ] && KEY_TO_JOB["$key"]="checks:$name"
+    done
 
-  for name in "''${CHECKS[@]}"; do
-    key=$(${jq} -r ".checks.\"$name\".key // empty" "$TMPDIR/drvkeys.json")
-    if [ -n "$key" ]; then
-      KEY_TO_JOB["$key"]="checks:$name"
-      drvname="''${key#*-}"
-      NAME_TO_JOB["$drvname"]="checks:$name"
+    for name in "''${PACKAGES[@]}"; do
+      [ "$name" = "default" ] && continue  # Skip default for now
+      key=$(${jq} -r ".packages.\"$name\".key // empty" "$TMPDIR/drvkeys.json")
+      [ -n "$key" ] && KEY_TO_JOB["$key"]="packages:$name"
+    done
+
+    # Process 'default' last so it overwrites aliases pointing to same drv
+    if [[ " ''${PACKAGES[*]} " == *" default "* ]]; then
+      key=$(${jq} -r ".packages.\"default\".key // empty" "$TMPDIR/drvkeys.json")
+      [ -n "$key" ] && KEY_TO_JOB["$key"]="packages:default"
     fi
-  done
-
-  for name in "''${PACKAGES[@]}"; do
-    [ "$name" = "default" ] && continue  # Skip default for now
-    key=$(${jq} -r ".packages.\"$name\".key // empty" "$TMPDIR/drvkeys.json")
-    if [ -n "$key" ]; then
-      KEY_TO_JOB["$key"]="packages:$name"
-      drvname="''${key#*-}"
-      NAME_TO_JOB["$drvname"]="packages:$name"
-    fi
-  done
-
-  # Now process 'default' so it overwrites aliases pointing to same drv
-  if [[ " ''${PACKAGES[*]} " == *" default "* ]]; then
-    key=$(${jq} -r ".packages.\"default\".key // empty" "$TMPDIR/drvkeys.json")
-    if [ -n "$key" ]; then
-      KEY_TO_JOB["$key"]="packages:default"
-      drvname="''${key#*-}"
-      NAME_TO_JOB["$drvname"]="packages:default"
-    fi
-  fi
 
     # Match deps (drv keys) against known jobs
     match_deps() {
@@ -79,15 +65,13 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       shift
       local deps_json="$1"
       
-      # Parse deps array from JSON, match against known jobs
+      # Parse deps array from JSON, match against known jobs (exact key match only)
       local deps=()
       while IFS= read -r depkey; do
         [ -z "$depkey" ] && continue
         local job="''${KEY_TO_JOB[$depkey]:-}"
-        if [ -z "$job" ]; then
-          local depname="''${depkey#*-}"
-          job="''${NAME_TO_JOB[$depname]:-}"
-        fi
+        # Only use exact key matching - name-based fallback causes false positives
+        # when different derivations have the same name (e.g., a package and its check)
         if [ -n "$job" ] && [ "$job" != "$selfname" ]; then
           deps+=("$job")
         fi
@@ -97,9 +81,8 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       printf '%s\n' "''${deps[@]}" | ${jq} -R -s -c 'split("\n") | map(select(. != "")) | unique | sort'
     }
 
-      # Remove dummies
+      # Remove dummy
       unset "KEY_TO_JOB[_dummy_]"
-      unset "NAME_TO_JOB[_dummy_]"
 
     # Build jobs array
     echo "[" > "$TMPDIR/jobs.json"
