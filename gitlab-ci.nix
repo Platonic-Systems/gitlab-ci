@@ -44,6 +44,31 @@ let
         fi
       done
     }
+
+    # Add app entries - extract derivation from string context
+    add_app_entries() {
+      local name
+      for name in "$@"; do
+        local attr=".#apps.$SYSTEM.$name"
+        # Try direct derivation show first, fall back to extracting from string context
+        if ${nix} derivation show "$attr.program" > "$TMPDIR/drv.json" 2>/dev/null; then
+          : # success
+        else
+          # Extract derivation path from string context
+          local drv
+          drv=$(${nix} eval --raw --impure --expr "builtins.head (builtins.attrNames (builtins.getContext (builtins.getFlake (toString ./.)). apps.$SYSTEM.$name.program))" 2>/dev/null) || continue
+          ${nix} derivation show "$drv" > "$TMPDIR/drv.json" 2>/dev/null || continue
+        fi
+        local key
+        key=$(${jq} -r '(if .derivations then .derivations else . end) | keys[0] | gsub("/nix/store/"; "") // empty' < "$TMPDIR/drv.json" 2>/dev/null || true)
+        if [ -n "$key" ]; then
+          [ "$FIRST" = true ] && FIRST=false || echo ","
+          printf '  "apps:%s": "%s"' "$name" "$key"
+          # Merge app derivation info into main derivations file
+          ${jq} -s '.[0] * .[1]' "$TMPDIR/derivations.json" "$TMPDIR/drv.json" > "$TMPDIR/derivations.tmp" && mv "$TMPDIR/derivations.tmp" "$TMPDIR/derivations.json"
+        fi
+      done
+    }
   '';
 
 in pkgs.writeShellScript "generate-gitlab-ci" ''
@@ -96,11 +121,8 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
         (cat: ''add_entries ${cat} "''${${pkgs.lib.toUpper cat}[@]}"'')
         categories
       }
-      # Add apps with null drv keys (no dependency tracking)
-      for name in "''${APPS[@]}"; do
-        [ "$FIRST" = true ] && FIRST=false || echo ","
-        printf '  "apps:%s": null' "$name"
-      done
+      # Add apps with derivation keys extracted from string context
+      add_app_entries "''${APPS[@]}"
       echo ""
       echo "}"
     } > "$TMPDIR/attrmap.json"
