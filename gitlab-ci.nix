@@ -29,33 +29,46 @@ let
     }
   '';
 
-  # Shell function to add entries for a category (reads from pre-fetched derivations.json)
+  # Shell function to add entries for a category (parallelized)
   addEntries = ''
     add_entries() {
       local category="$1"
       shift
-      local name
-      for name in "$@"; do
-        local attr="$category.$SYSTEM.$name"
-        echo "extracting key for $attr from derivations.json..." >&2
-        # Find the derivation key that matches this attr path
-        local key
-        key=$(${jq} -r --arg attr "$attr" '
-          (if .derivations then .derivations else . end)
-          | to_entries[]
-          | select(.value.env.pname == $name or (.key | contains($name)))
-          | .key | gsub("/nix/store/"; "")
-        ' < "$TMPDIR/derivations.json" 2>/dev/null | head -1 || true)
-        # Fallback: just get the key for this specific attr by matching output path pattern
-        if [ -z "$key" ]; then
-          key=$(${jq} -r --arg name "$name" '
-            (if .derivations then .derivations else . end)
-            | keys[] | select(contains($name))
-            | gsub("/nix/store/"; "")
-          ' < "$TMPDIR/derivations.json" 2>/dev/null | head -1 || true)
-        fi
-        echo "got $key for $attr" >&2
-        if [ -n "$key" ]; then
+      local names=("$@")
+      local n=''${#names[@]}
+      [ "$n" -eq 0 ] && return
+
+      echo "Processing $n $category entries in parallel..." >&2
+      mkdir -p "$TMPDIR/$category"
+
+      # Launch parallel jobs
+      local pids=()
+      for name in "''${names[@]}"; do
+        (
+          local attr=".#$category.$SYSTEM.$name"
+          local drv_file="$TMPDIR/$category/$name.json"
+          local key_file="$TMPDIR/$category/$name.key"
+          echo "showing drv for $attr..." >&2
+          ${nix} derivation show "$attr" > "$drv_file" 2>/dev/null || exit 0
+          local key
+          key=$(${jq} -r '(if .derivations then .derivations else . end) | keys[0] | gsub("/nix/store/"; "") // empty' < "$drv_file" 2>/dev/null || true)
+          echo "got $key for $attr" >&2
+          [ -n "$key" ] && echo "$key" > "$key_file"
+        ) &
+        pids+=($!)
+      done
+
+      # Wait for all jobs
+      for pid in "''${pids[@]}"; do
+        wait "$pid" 2>/dev/null || true
+      done
+
+      # Collect results in order
+      for name in "''${names[@]}"; do
+        local key_file="$TMPDIR/$category/$name.key"
+        if [ -f "$key_file" ]; then
+          local key
+          key=$(cat "$key_file")
           [ "$FIRST" = true ] && FIRST=false || printf ","
           printf '  "%s:%s": "%s"' "$category" "$name" "$key"
         fi
