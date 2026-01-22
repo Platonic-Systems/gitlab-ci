@@ -12,14 +12,11 @@ let
   jq = "${pkgs.jq}/bin/jq";
   yq = "${pkgs.yq-go}/bin/yq";
 
-  categories = [
-    "packages"
-    "checks"
-    "devShells"
-  ];
+  categories = [ "packages" "checks" "devShells" "apps" ];
 
   # Generate the jq extraction for all categories
-  extractNames = cat: ''$(echo "$OUTPUTS_JSON" | ${jq} -r ".${cat}.\"$SYSTEM\" // {} | keys[]")'';
+  extractNames = cat:
+    ''$(echo "$OUTPUTS_JSON" | ${jq} -r ".${cat}.\"$SYSTEM\" // {} | keys[]")'';
 
   # Shell function to add entries for a category
   addEntries = ''
@@ -37,8 +34,7 @@ let
     }
   '';
 
-in
-pkgs.writeShellScript "generate-gitlab-ci" ''
+in pkgs.writeShellScript "generate-gitlab-ci" ''
     set -euo pipefail
 
     SYSTEM=$(${nix} eval --raw --impure --expr 'builtins.currentSystem')
@@ -47,15 +43,20 @@ pkgs.writeShellScript "generate-gitlab-ci" ''
     OUTPUTS_JSON=$(${nix} flake show --json --allow-import-from-derivation 2>/dev/null)
 
     # Extract names for each category
-    ${pkgs.lib.concatMapStringsSep "\n  " (
-      cat: ''${pkgs.lib.toUpper cat}=${extractNames cat}''
-    ) categories}
+    ${
+      pkgs.lib.concatMapStringsSep "\n  "
+      (cat: "${pkgs.lib.toUpper cat}=${extractNames cat}") categories
+    }
 
     # Build list of all attrs
     ATTRS=""
-    ${pkgs.lib.concatMapStringsSep "\n  " (
-      cat: ''for name in ''$${pkgs.lib.toUpper cat}; do ATTRS="$ATTRS .#${cat}.$SYSTEM.$name"; done''
-    ) categories}
+    ${
+      pkgs.lib.concatMapStringsSep "\n  " (cat:
+        ''
+          for name in ''$${
+            pkgs.lib.toUpper cat
+          }; do ATTRS="$ATTRS .#${cat}.$SYSTEM.$name"; done'') categories
+    }
 
     echo "Querying derivation info for $(echo $ATTRS | wc -w) outputs..." >&2
 
@@ -71,9 +72,10 @@ pkgs.writeShellScript "generate-gitlab-ci" ''
     {
       echo "{"
       FIRST=true
-      ${pkgs.lib.concatMapStringsSep "\n    " (
-        cat: ''add_entries ${cat} ''$${pkgs.lib.toUpper cat}''
-      ) categories}
+      ${
+        pkgs.lib.concatMapStringsSep "\n    "
+        (cat: "add_entries ${cat} \$${pkgs.lib.toUpper cat}") categories
+      }
       echo ""
       echo "}"
     } > "$TMPDIR/attrmap.json"
