@@ -48,6 +48,18 @@ let
     }] else
       [ ];
 
+  # Get deps by reading a .drv file path directly
+  getDepsFromDrvPath = drvPath:
+    let
+      drvContent = builtins.readFile drvPath;
+      parts = builtins.split ''"/nix/store/([a-z0-9]+-[^"]+\.drv)"'' drvContent;
+      extractMatches = lib.concatMap (x:
+        if builtins.isList x && builtins.length x > 0 then
+          [ (builtins.head x) ]
+        else
+          [ ]) parts;
+    in extractMatches;
+
   # Build attrmap for apps (extract derivation from program string context)
   mkAppEntry = name:
     let app = flake.apps.${system}.${name} or null;
@@ -56,13 +68,11 @@ let
         context = builtins.getContext app.program;
         ctxPath = lib.head (lib.attrNames context);
         key = lib.removePrefix "/nix/store/" ctxPath;
+        # Read the app's drv file to get its actual input dependencies
+        deps = getDepsFromDrvPath ctxPath;
       in [{
         name = "apps:${name}";
-        value = {
-          inherit key;
-          deps =
-            map (p: lib.removePrefix "/nix/store/" p) (lib.attrNames context);
-        };
+        value = { inherit key deps; };
       }]
     else
       [ ];
