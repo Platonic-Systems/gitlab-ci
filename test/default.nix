@@ -2,6 +2,8 @@
 #
 # Test suite for gitlab-ci.nix dependency computation
 #
+# Tests that the final matched dependencies are correct (exact key matching only).
+#
 { pkgs ? import <nixpkgs> { } }:
 
 let
@@ -10,71 +12,69 @@ let
   # Import the deps computation module
   computeDeps = import ../gitlab-ci-deps.nix;
 
-  # Test helper: check that a job's needs don't include any checks when it's a package
+  # Simulate the shell script's exact key matching logic
+  # Returns the job names that would be in "needs" for a given job
+  matchDeps = { result, category, jobName }:
+    let
+      jobInfo = result.${category}.${jobName} or { deps = [ ]; };
+      deps = jobInfo.deps or [ ];
+
+      # Build KEY_TO_JOB map exactly as shell script does:
+      # 1. Process checks first
+      # 2. Then packages (non-default)
+      # 3. Then packages:default last
+      checksMap = lib.mapAttrs' (n: v: lib.nameValuePair v.key "checks:${n}")
+        (result.checks or { });
+      packagesNonDefault =
+        lib.filterAttrs (n: v: n != "default") (result.packages or { });
+      packagesMap =
+        lib.mapAttrs' (n: v: lib.nameValuePair v.key "packages:${n}")
+        packagesNonDefault;
+      defaultMap = if (result.packages or { }) ? default then {
+        ${result.packages.default.key} = "packages:default";
+      } else
+        { };
+
+      # Merge in order: checks, then packages, then default (later wins)
+      keyToJob = checksMap // packagesMap // defaultMap;
+
+      # Match deps using exact key only
+      selfKey = jobInfo.key or "";
+      matchedJobs = lib.filter (j: j != "${category}:${jobName}") (lib.concatMap
+        (depKey: if keyToJob ? ${depKey} then [ keyToJob.${depKey} ] else [ ])
+        deps);
+    in lib.unique matchedJobs;
+
+  # Test helper: check that packages/apps don't have checks in their matched needs
   assertPackagesDontNeedChecks = { name, result }:
     let
-      checkJobNames =
-        map (n: "checks:${n}") (builtins.attrNames (result.checks or { }));
-
-      # For each package, verify its matched deps don't include checks
+      # For each package, get its matched needs and check for checks
       packageProblems = lib.concatLists (lib.mapAttrsToList (pkgName: pkgInfo:
         let
-          deps = pkgInfo.deps or [ ];
-          # Get the check keys
-          checkKeys = lib.mapAttrsToList (n: v: v.key) (result.checks or { });
-          checkNames = lib.mapAttrsToList
-            (n: v: lib.removePrefix (builtins.substring 0 33 v.key) v.key)
-            (result.checks or { });
-
-          # Find if any dep matches a check by key
-          matchedCheckKeys =
-            builtins.filter (d: builtins.elem d checkKeys) deps;
-          # Find if any dep matches a check by name (the problematic case)
-          depNames =
-            map (d: lib.removePrefix (builtins.substring 0 33 d) d) deps;
-          matchedCheckNames =
-            builtins.filter (n: builtins.elem n checkNames) depNames;
-        in if matchedCheckKeys != [ ] then
-          [
-            "packages:${pkgName} has check deps by key: ${
-              toString matchedCheckKeys
-            }"
-          ]
-        else if matchedCheckNames != [ ] then
-          [
-            "packages:${pkgName} has check deps by name collision: ${
-              toString matchedCheckNames
-            }"
-          ]
+          matchedNeeds = matchDeps {
+            inherit result;
+            category = "packages";
+            jobName = pkgName;
+          };
+          checkNeeds =
+            builtins.filter (n: lib.hasPrefix "checks:" n) matchedNeeds;
+        in if checkNeeds != [ ] then
+          [ "packages:${pkgName} needs checks: ${toString checkNeeds}" ]
         else
           [ ]) (result.packages or { }));
 
       # Same for apps
       appProblems = lib.concatLists (lib.mapAttrsToList (appName: appInfo:
         let
-          deps = appInfo.deps or [ ];
-          checkKeys = lib.mapAttrsToList (n: v: v.key) (result.checks or { });
-          checkNames = lib.mapAttrsToList
-            (n: v: lib.removePrefix (builtins.substring 0 33 v.key) v.key)
-            (result.checks or { });
-          matchedCheckKeys =
-            builtins.filter (d: builtins.elem d checkKeys) deps;
-          depNames =
-            map (d: lib.removePrefix (builtins.substring 0 33 d) d) deps;
-          matchedCheckNames =
-            builtins.filter (n: builtins.elem n checkNames) depNames;
-        in if matchedCheckKeys != [ ] then
-          [
-            "apps:${appName} has check deps by key: ${
-              toString matchedCheckKeys
-            }"
-          ]
-        else if matchedCheckNames != [ ] then
-          [
-            "apps:${appName} has check deps by name collision: ${
-              toString matchedCheckNames
-            }"
-          ]
+          matchedNeeds = matchDeps {
+            inherit result;
+            category = "apps";
+            jobName = appName;
+          };
+          checkNeeds =
+            builtins.filter (n: lib.hasPrefix "checks:" n) matchedNeeds;
+        in if checkNeeds != [ ] then
+          [ "apps:${appName} needs checks: ${toString checkNeeds}" ]
         else
           [ ]) (result.apps or { }));
 
@@ -113,5 +113,5 @@ in {
     };
 
   # Individual test for debugging
-  inherit testFlake computeDeps assertPackagesDontNeedChecks;
+  inherit testFlake computeDeps assertPackagesDontNeedChecks matchDeps;
 }
