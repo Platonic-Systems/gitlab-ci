@@ -85,7 +85,6 @@ let
     "flake:check" = {
       stage = "validate";
       script = [ "nix flake check --print-build-logs" ];
-      needs = [ ];
     };
     "gitlab-ci:check" = {
       stage = "validate";
