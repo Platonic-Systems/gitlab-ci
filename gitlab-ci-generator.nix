@@ -50,7 +50,7 @@ let
     let
       inputs = getInputDrvs drvKey;
       needs = builtins.filter (i: packageDrvToJob ? ${i}) inputs;
-    in lib.unique (map (i: packageDrvToJob.${i}) needs);
+    in lib.sort lib.lessThan (lib.unique (map (i: packageDrvToJob.${i}) needs));
 
   # Parse job name to get category/name
   parseJobName = jobName:
