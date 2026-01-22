@@ -17,8 +17,6 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
     set -euo pipefail
 
     SYSTEM=$(${nix} eval --raw --impure --expr 'builtins.currentSystem')
-    echo "Discovering flake outputs for $SYSTEM..." >&2
-
     OUTPUTS_JSON=$(${nix} flake show --json --allow-import-from-derivation 2>/dev/null)
 
     mapfile -t PACKAGES < <(echo "$OUTPUTS_JSON" | ${jq} -r ".packages.\"$SYSTEM\" // {} | keys[]")
@@ -26,19 +24,16 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
     mapfile -t DEVSHELLS < <(echo "$OUTPUTS_JSON" | ${jq} -r ".devShells.\"$SYSTEM\" // {} | keys[]")
     mapfile -t APPS < <(echo "$OUTPUTS_JSON" | ${jq} -r ".apps.\"$SYSTEM\" // {} | keys[]")
 
-    echo "Found: ''${#PACKAGES[@]} packages, ''${#CHECKS[@]} checks, ''${#DEVSHELLS[@]} devShells, ''${#APPS[@]} apps" >&2
+    total=$((''${#PACKAGES[@]} + ''${#CHECKS[@]} + ''${#DEVSHELLS[@]} + ''${#APPS[@]}))
+    echo "Generating GitLab CI for $total outputs..." >&2
 
     TMPDIR=$(mktemp -d)
     trap 'rm -rf "$TMPDIR"' EXIT
 
     FLAKE_URL="git+file://$(pwd)"
 
-    echo "Getting drv paths..." >&2
-
-  # Get all drv keys AND dependencies in one nix eval
-  ${nix} eval --json --impure --expr "import ${depsNix} { flakeUrl = \"$FLAKE_URL\"; system = \"$SYSTEM\"; }" > "$TMPDIR/drvkeys.json"
-
-    echo "Reading drv files for deps (parallel)..." >&2
+    # Get all drv keys AND dependencies in one nix eval
+    ${nix} eval --json --impure --expr "import ${depsNix} { flakeUrl = \"$FLAKE_URL\"; system = \"$SYSTEM\"; }" > "$TMPDIR/drvkeys.json"
 
     # Build lookup: drvkey -> jobname, drvname -> jobname
     # Initialize with dummy to avoid set -u issues with empty arrays
@@ -87,11 +82,9 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       printf '%s\n' "''${deps[@]}" | ${jq} -R -s -c 'split("\n") | map(select(. != "")) | unique | sort'
     }
 
-    # Remove dummies
-    unset "KEY_TO_JOB[_dummy_]"
-    unset "NAME_TO_JOB[_dummy_]"
-    
-    echo "Building job list (''${#KEY_TO_JOB[@]} known packages/checks)..." >&2
+      # Remove dummies
+      unset "KEY_TO_JOB[_dummy_]"
+      unset "NAME_TO_JOB[_dummy_]"
 
     # Build jobs array
     echo "[" > "$TMPDIR/jobs.json"
@@ -157,7 +150,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       }
     ' "$TMPDIR/jobs.json" > "$TMPDIR/attrmap.json"
 
-    echo "Generating gitlab-ci.yml..." >&2
+
 
     GITLAB_CONFIG=$(${nix} eval --json "$FLAKE_URL#gitlab" 2>/dev/null || echo '{}')
     ATTRMAP_JSON=$(cat "$TMPDIR/attrmap.json")
