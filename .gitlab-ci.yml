@@ -10,7 +10,7 @@ apps:gitlab-ci:
   stage: test
 deploy:
   rules:
-    - 'if: ''$CI_COMMIT_BRANCH == "master"'''
+    - if: $CI_COMMIT_BRANCH == "master"
   script:
     - nix run .#staging -L
   stage: deploy

@@ -16,7 +16,7 @@
         stage = "deploy";
         script = ["nix run .#staging -L"];
         rules = [
-          "if: '$CI_COMMIT_BRANCH == \"master\"'"
+           { "if" = "$CI_COMMIT_BRANCH == \"master\""; }
         ];
       };
     };
