@@ -73,7 +73,37 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       fi
     done
 
-    # Function to get deps from a drv key (reads drv file, matches against known jobs)
+    # Recursive function to collect all transitive drv deps up to max depth
+    # Uses memoization via SEEN_DRVS to avoid re-reading the same drv
+    declare -A SEEN_DRVS
+    MAX_DEPTH=5
+    
+    get_all_deps() {
+      local drvkey="$1" depth="$2"
+      
+      # Base cases
+      [ -z "$drvkey" ] && return
+      [ "$depth" -gt "$MAX_DEPTH" ] && return
+      [[ ! "$drvkey" =~ ^[a-z0-9]{32}- ]] && return
+      [ -n "''${SEEN_DRVS[$drvkey]:-}" ] && return
+      
+      SEEN_DRVS["$drvkey"]=1
+      
+      local drvpath="/nix/store/$drvkey"
+      [ ! -f "$drvpath" ] && return
+      
+      # Get direct deps
+      local subdeps
+      subdeps=$(grep -oE '[a-z0-9]{32}-[^"]+\.drv' "$drvpath" 2>/dev/null | sort -u)
+      
+      for depkey in $subdeps; do
+        [ -z "$depkey" ] && continue
+        # Recurse into deps
+        get_all_deps "$depkey" $((depth + 1))
+      done
+    }
+    
+    # Function to get deps from a drv key (reads drv files recursively, matches against known jobs)
     get_deps() {
       local drvkey="$1" selfname="$2"
       
@@ -82,19 +112,16 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
         return
       fi
       
-      local drvpath="/nix/store/$drvkey"
+      # Reset memoization for this job
+      SEEN_DRVS=()
       
-      if [ ! -f "$drvpath" ]; then
-        echo "[]"
-        return
-      fi
+      # Collect all transitive deps
+      get_all_deps "$drvkey" 0
       
-      # Extract all drv paths, match against known jobs
+      # Match collected deps against known jobs
       local deps=()
-      while IFS= read -r depkey; do
-        [ -z "$depkey" ] && continue
-        # Validate depkey looks like a drv key before using as array subscript
-        [[ "$depkey" =~ ^[a-z0-9]{32}- ]] || continue
+      for depkey in "''${!SEEN_DRVS[@]}"; do
+        [ "$depkey" = "$drvkey" ] && continue  # Skip self
         local job="''${KEY_TO_JOB[$depkey]:-}"
         if [ -z "$job" ]; then
           local depname="''${depkey#*-}"
@@ -103,7 +130,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
         if [ -n "$job" ] && [ "$job" != "$selfname" ]; then
           deps+=("$job")
         fi
-      done < <(grep -oE '[a-z0-9]{32}-[^"]+\.drv' "$drvpath" 2>/dev/null | sort -u)
+      done
       
       # Output as JSON array
       printf '%s\n' "''${deps[@]}" | ${jq} -R -s -c 'split("\n") | map(select(. != "")) | unique | sort'
