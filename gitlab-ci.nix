@@ -40,7 +40,9 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
     declare -A KEY_TO_JOB=([_dummy_]=1)
     declare -A NAME_TO_JOB=([_dummy_]=1)
 
+  # Build lookup tables. Process 'default' last so it takes precedence over aliases.
   for name in "''${PACKAGES[@]}"; do
+    [ "$name" = "default" ] && continue  # Skip default for now
     key=$(${jq} -r ".packages.\"$name\".key // empty" "$TMPDIR/drvkeys.json")
     if [ -n "$key" ]; then
       KEY_TO_JOB["$key"]="packages:$name"
@@ -48,6 +50,15 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       NAME_TO_JOB["$drvname"]="packages:$name"
     fi
   done
+  # Now process 'default' so it overwrites aliases pointing to same drv
+  if [[ " ''${PACKAGES[*]} " == *" default "* ]]; then
+    key=$(${jq} -r ".packages.\"default\".key // empty" "$TMPDIR/drvkeys.json")
+    if [ -n "$key" ]; then
+      KEY_TO_JOB["$key"]="packages:default"
+      drvname="''${key#*-}"
+      NAME_TO_JOB["$drvname"]="packages:default"
+    fi
+  fi
 
     for name in "''${CHECKS[@]}"; do
       key=$(${jq} -r ".checks.\"$name\".key // empty" "$TMPDIR/drvkeys.json")

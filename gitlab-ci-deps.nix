@@ -45,11 +45,11 @@ let
     in { inherit key deps; };
 
   mkAppInfo = name: app:
-    let key = appKey app;
-    in {
-      inherit key;
-      deps = [ ];
-    };
+    let
+      key = appKey app;
+      # Apps have a .drv key, compute deps from that drv
+      deps = collectDeps "/nix/store/${key}" 0;
+    in { inherit key deps; };
 
   packages = lib.mapAttrs (n: drv: mkJobInfo "packages" n drv)
     (flake.packages.${system} or { });
