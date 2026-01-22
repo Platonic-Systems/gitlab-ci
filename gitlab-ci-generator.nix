@@ -105,6 +105,13 @@ let
       stage = "validate";
       script = [ "nix flake check --print-build-logs" ];
     };
+    "gitlab-ci:check" = {
+      stage = "validate";
+      script = [
+        "nix run .#gitlab-ci > .gitlab-ci.yml.new"
+        "diff -u .gitlab-ci.yml .gitlab-ci.yml.new || (echo 'ERROR: .gitlab-ci.yml is out of date. Run: nix run .#gitlab-ci > .gitlab-ci.yml' && exit 1)"
+      ];
+    };
   };
 
   # Merge order: defaults, then jobs, then custom gitlab config (custom wins)

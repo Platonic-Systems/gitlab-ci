@@ -8,6 +8,12 @@ apps:gitlab-ci:
   script:
     - nix build .#apps.x86_64-linux.gitlab-ci.program --no-link --print-build-logs 2>/dev/null || nix build --no-link --print-build-logs "$(nix eval --raw --impure --expr 'builtins.head (builtins.attrNames (builtins.getContext (builtins.getFlake (toString ./.)).apps.x86_64-linux.gitlab-ci.program))')"
   stage: test
+deploy:
+  rules:
+    - 'if: ''$CI_COMMIT_BRANCH == "master"'''
+  script:
+    - nix run .#staging -L
+  stage: deploy
 flake:check:
   script:
     - nix flake check --print-build-logs
@@ -20,5 +26,6 @@ stages:
   - build
   - test
   - validate
+  - deploy
 variables:
   NIX_CONFIG: experimental-features = nix-command flakes
