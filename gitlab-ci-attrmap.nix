@@ -122,8 +122,8 @@ let
     in if drv != null then drvKey drv else null;
 
   # Collect dependencies with memoization via visited set
-  # Depth limit of 5 balances thoroughness vs performance
-  maxDepth = 5;
+  # Depth limit of 3 balances thoroughness vs performance
+  maxDepth = 3;
 
   collectDeps = drvPath: depth: visited:
     let
