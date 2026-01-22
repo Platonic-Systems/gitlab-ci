@@ -81,26 +81,28 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
     get_all_deps() {
       local drvkey="$1" depth="$2"
       
-      # Base cases
-      [ -z "$drvkey" ] && return
-      [ "$depth" -gt "$MAX_DEPTH" ] && return
-      [[ ! "$drvkey" =~ ^[a-z0-9]{32}- ]] && return
-      [ -n "''${SEEN_DRVS[$drvkey]:-}" ] && return
+      # Base cases - use explicit return 0 to avoid set -e issues
+      [ -z "$drvkey" ] && return 0
+      [ "$depth" -gt "$MAX_DEPTH" ] && return 0
+      [[ "$drvkey" =~ ^[a-z0-9]{32}- ]] || return 0
+      [ -n "''${SEEN_DRVS[$drvkey]:-}" ] && return 0
       
       SEEN_DRVS["$drvkey"]=1
       
       local drvpath="/nix/store/$drvkey"
-      [ ! -f "$drvpath" ] && return
+      [ ! -f "$drvpath" ] && return 0
       
       # Get direct deps
       local subdeps
-      subdeps=$(grep -oE '[a-z0-9]{32}-[^"]+\.drv' "$drvpath" 2>/dev/null | sort -u)
+      subdeps=$(grep -oE '[a-z0-9]{32}-[^"]+\.drv' "$drvpath" 2>/dev/null | sort -u) || true
       
+      local depkey
       for depkey in $subdeps; do
         [ -z "$depkey" ] && continue
         # Recurse into deps
-        get_all_deps "$depkey" $((depth + 1))
+        get_all_deps "$depkey" $((depth + 1)) || true
       done
+      return 0
     }
     
     # Function to get deps from a drv key (reads drv files recursively, matches against known jobs)
