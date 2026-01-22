@@ -24,7 +24,18 @@ let
           [ ]) parts;
     in extractMatches;
 
-  # All package derivation keys (for dependency lookup)
+  # Extract derivation name (without hash) from a drv key like "abc123-foo-1.0.drv"
+  drvName = key:
+    let
+      # Remove .drv suffix, then drop the hash prefix (32 chars + hyphen)
+      withoutDrv = lib.removeSuffix ".drv" key;
+      parts = lib.splitString "-" withoutDrv;
+    in if builtins.length parts > 1 then
+      lib.concatStringsSep "-" (lib.tail parts)
+    else
+      withoutDrv;
+
+  # All package derivation keys (for dependency lookup by exact key)
   pkgDrvKeys = lib.listToAttrs (lib.concatMap (name:
     let drv = flake.packages.${system}.${name} or null;
     in if drv != null then [{
@@ -33,21 +44,44 @@ let
     }] else
       [ ]) packages);
 
+  # All package derivation names (for dependency lookup by name when hash differs)
+  pkgDrvNames = lib.listToAttrs (lib.concatMap (name:
+    let drv = flake.packages.${system}.${name} or null;
+    in if drv != null then [{
+      name = drvName (drvKey drv);
+      value = "packages:${name}";
+    }] else
+      [ ]) packages);
+
+  # Check if a drv key matches a package (by exact key or by name)
+  findPackageJob = key:
+    if pkgDrvKeys ? ${key} then
+      pkgDrvKeys.${key}
+    else
+      let name = drvName key;
+      in if pkgDrvNames ? ${name} then pkgDrvNames.${name} else null;
+
   # Collect package dependencies with limited depth to avoid performance issues
   # depth 0 = just immediate deps, depth 1 = one level of transitive, etc.
   maxDepth = 3;
 
   collectPackageDeps = drvPath: depth: visited:
-    let key = lib.removePrefix "/nix/store/" drvPath;
+    let
+      key = lib.removePrefix "/nix/store/" drvPath;
+      matchedPkg = findPackageJob key;
     in if depth > maxDepth then
     # Stop at max depth
       [ ]
     else if builtins.elem key visited then
     # Already visited, avoid cycles
       [ ]
-    else if depth > 0 && pkgDrvKeys ? ${key} then
+    else if depth > 0 && matchedPkg != null then
     # This is a package (and not the root) - it's a dependency, don't recurse further
-      [ key ]
+    # Return the matched package's drv key (from pkgDrvKeys) for consistent lookup
+      [
+        (drvKey
+          flake.packages.${system}.${lib.removePrefix "packages:" matchedPkg})
+      ]
     else
     # Not a package (or is the root) - recurse into its dependencies
       let
