@@ -29,51 +29,93 @@ let
     }
   '';
 
-  # Shell function to add entries for a category
+  # Shell function to add entries for a category (reads from pre-fetched derivations.json)
   addEntries = ''
     add_entries() {
       local category="$1"
       shift
       local name
       for name in "$@"; do
-        local attr=".#$category.$SYSTEM.$name"
-        echo "showing drv for $attr..."
-        ${nix} derivation show "$attr" > "$TMPDIR/drv.json" 2>/dev/null || continue
+        local attr="$category.$SYSTEM.$name"
+        echo "extracting key for $attr from derivations.json..." >&2
+        # Find the derivation key that matches this attr path
         local key
-        echo "getting key drv for $attr $TMPDIR/drv.json ..."
-        key=$(${jq} -r '(if .derivations then .derivations else . end) | keys[0] | gsub("/nix/store/"; "") // empty' < "$TMPDIR/drv.json" 2>/dev/null || true)
-        echo "got $key for $attr"
+        key=$(${jq} -r --arg attr "$attr" '
+          (if .derivations then .derivations else . end)
+          | to_entries[]
+          | select(.value.env.pname == $name or (.key | contains($name)))
+          | .key | gsub("/nix/store/"; "")
+        ' < "$TMPDIR/derivations.json" 2>/dev/null | head -1 || true)
+        # Fallback: just get the key for this specific attr by matching output path pattern
+        if [ -z "$key" ]; then
+          key=$(${jq} -r --arg name "$name" '
+            (if .derivations then .derivations else . end)
+            | keys[] | select(contains($name))
+            | gsub("/nix/store/"; "")
+          ' < "$TMPDIR/derivations.json" 2>/dev/null | head -1 || true)
+        fi
+        echo "got $key for $attr" >&2
         if [ -n "$key" ]; then
-          [ "$FIRST" = true ] && FIRST=false || echo ","
+          [ "$FIRST" = true ] && FIRST=false || printf ","
           printf '  "%s:%s": "%s"' "$category" "$name" "$key"
         fi
       done
     }
 
-    # Add app entries - extract derivation from string context
+    # Add app entries - extract derivation from string context (parallelized)
     add_app_entries() {
-      local name
-      for name in "$@"; do
-        local attr=".#apps.$SYSTEM.$name"
-        echo "showing drv for $attr..."
-        # Try direct derivation show first, fall back to extracting from string context
-        if ${nix} derivation show "$attr.program" > "$TMPDIR/drv.json" 2>/dev/null; then
-          : # success
-        else
-          # Extract derivation path from string context
-          local drv
-          drv=$(${nix} eval --raw --impure --expr "builtins.head (builtins.attrNames (builtins.getContext (builtins.getFlake (toString ./.)).apps.$SYSTEM.$name.program))" 2>/dev/null) || continue
-          ${nix} derivation show "$drv" > "$TMPDIR/drv.json" 2>/dev/null || continue
-        fi
-        local key
-        echo "getting key drv for $attr $TMPDIR/drv.json ..."
-        key=$(${jq} -r '(if .derivations then .derivations else . end) | keys[0] | gsub("/nix/store/"; "") // empty' < "$TMPDIR/drv.json" 2>/dev/null || true)
-        echo "got $key for $attr"
-        if [ -n "$key" ]; then
-          [ "$FIRST" = true ] && FIRST=false || echo ","
+      local names=("$@")
+      local n=''${#names[@]}
+      [ "$n" -eq 0 ] && return
+
+      echo "Processing $n apps in parallel..." >&2
+      mkdir -p "$TMPDIR/apps"
+
+      # Launch parallel jobs
+      local pids=()
+      for name in "''${names[@]}"; do
+        (
+          local attr=".#apps.$SYSTEM.$name"
+          echo "showing drv for $attr..." >&2
+          local drv_file="$TMPDIR/apps/$name.json"
+          local key_file="$TMPDIR/apps/$name.key"
+
+          # Try direct derivation show first, fall back to extracting from string context
+          if ${nix} derivation show "$attr.program" > "$drv_file" 2>/dev/null; then
+            : # success
+          else
+            # Extract derivation path from string context
+            local drv
+            drv=$(${nix} eval --raw --impure --expr "builtins.head (builtins.attrNames (builtins.getContext (builtins.getFlake (toString ./.)).apps.$SYSTEM.$name.program))" 2>/dev/null) || exit 0
+            ${nix} derivation show "$drv" > "$drv_file" 2>/dev/null || exit 0
+          fi
+
+          local key
+          key=$(${jq} -r '(if .derivations then .derivations else . end) | keys[0] | gsub("/nix/store/"; "") // empty' < "$drv_file" 2>/dev/null || true)
+          echo "got $key for $attr" >&2
+          [ -n "$key" ] && echo "$key" > "$key_file"
+        ) &
+        pids+=($!)
+      done
+
+      # Wait for all jobs
+      for pid in "''${pids[@]}"; do
+        wait "$pid" 2>/dev/null || true
+      done
+
+      # Collect results and merge derivations
+      for name in "''${names[@]}"; do
+        local key_file="$TMPDIR/apps/$name.key"
+        local drv_file="$TMPDIR/apps/$name.json"
+        if [ -f "$key_file" ]; then
+          local key
+          key=$(cat "$key_file")
+          [ "$FIRST" = true ] && FIRST=false || printf ","
           printf '  "apps:%s": "%s"' "$name" "$key"
           # Merge app derivation info into main derivations file
-          ${jq} -s '.[0] * .[1]' "$TMPDIR/derivations.json" "$TMPDIR/drv.json" > "$TMPDIR/derivations.tmp" && mv "$TMPDIR/derivations.tmp" "$TMPDIR/derivations.json"
+          if [ -f "$drv_file" ]; then
+            ${jq} -s '.[0] * .[1]' "$TMPDIR/derivations.json" "$drv_file" > "$TMPDIR/derivations.tmp" && mv "$TMPDIR/derivations.tmp" "$TMPDIR/derivations.json"
+          fi
         fi
       done
     }
