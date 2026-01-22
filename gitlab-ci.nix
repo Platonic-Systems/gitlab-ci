@@ -139,6 +139,8 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
     }
 
     echo "Building job list..." >&2
+    echo "KEY_TO_JOB has ''${#KEY_TO_JOB[@]} entries" >&2
+    echo "NAME_TO_JOB has ''${#NAME_TO_JOB[@]} entries" >&2
 
     # Build jobs array
     echo "[" > "$TMPDIR/jobs.json"
