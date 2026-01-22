@@ -171,6 +171,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       for name in "''${CHECKS[@]}"; do
         key=$(${jq} -r ".checks.\"$name\" // empty" "$TMPDIR/drvkeys.json")
         deps=$(get_deps "$key" "checks:$name")
+        echo "    deps JSON: $deps" >&2
         $first || echo "," >> "$TMPDIR/jobs.json"
         first=false
         echo "{\"name\":\"checks:$name\",\"key\":\"$key\",\"needs\":$deps}" >> "$TMPDIR/jobs.json"
