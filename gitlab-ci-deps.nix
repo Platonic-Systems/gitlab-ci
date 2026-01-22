@@ -48,7 +48,7 @@ let
     let
       key = appKey app;
       # Apps have a .drv key, compute deps from that drv
-      deps = collectDeps "/nix/store/${key}" 0;
+      deps = collectDeps "/nix/store/${key}";
     in { inherit key deps; };
 
   packages = lib.mapAttrs (n: drv: mkJobInfo "packages" n drv)
