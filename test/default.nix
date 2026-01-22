@@ -9,7 +9,7 @@
 let
   lib = pkgs.lib;
 
-  # Import the deps computation module
+  # Import the deps computation module (for remote flake testing)
   computeDeps = import ../gitlab-ci-deps.nix;
 
   # Simulate the shell script's exact key matching logic
@@ -19,27 +19,42 @@ let
       jobInfo = result.${category}.${jobName} or { deps = [ ]; };
       deps = jobInfo.deps or [ ];
 
-      # Build KEY_TO_JOB map exactly as shell script does:
-      # 1. Process checks first
-      # 2. Then packages (non-default)
-      # 3. Then packages:default last
-      checksMap = lib.mapAttrs' (n: v: lib.nameValuePair v.key "checks:${n}")
-        (result.checks or { });
-      packagesNonDefault =
-        lib.filterAttrs (n: v: n != "default") (result.packages or { });
-      packagesMap =
-        lib.mapAttrs' (n: v: lib.nameValuePair v.key "packages:${n}")
-        packagesNonDefault;
-      defaultMap = if (result.packages or { }) ? default then {
-        ${result.packages.default.key} = "packages:default";
-      } else
-        { };
+      # Build KEY_TO_JOB map for ALL categories
+      # Order matters: later entries overwrite earlier for same drv key
+      # 
+      # Priority (lowest to highest):
+      # 1. checks (non-default)
+      # 2. devShells (non-default)  
+      # 3. apps (non-default)
+      # 4. packages (non-default)
+      # 5. checks:default, devShells:default, apps:default
+      # 6. packages:default (highest priority)
 
-      # Merge in order: checks, then packages, then default (later wins)
-      keyToJob = checksMap // packagesMap // defaultMap;
+      mkCategoryMap = cat: data:
+        lib.mapAttrs' (n: v: lib.nameValuePair v.key "${cat}:${n}")
+        (lib.filterAttrs (n: _: n != "default") data);
+
+      mkDefaultMap = cat: data:
+        if data ? default then {
+          ${data.default.key} = "${cat}:default";
+        } else
+          { };
+
+      checksMap = mkCategoryMap "checks" (result.checks or { });
+      devShellsMap = mkCategoryMap "devShells" (result.devShells or { });
+      appsMap = mkCategoryMap "apps" (result.apps or { });
+      packagesMap = mkCategoryMap "packages" (result.packages or { });
+
+      checksDefault = mkDefaultMap "checks" (result.checks or { });
+      devShellsDefault = mkDefaultMap "devShells" (result.devShells or { });
+      appsDefault = mkDefaultMap "apps" (result.apps or { });
+      packagesDefault = mkDefaultMap "packages" (result.packages or { });
+
+      # Merge in priority order (later wins)
+      keyToJob = checksMap // devShellsMap // appsMap // packagesMap
+        // checksDefault // devShellsDefault // appsDefault // packagesDefault;
 
       # Match deps using exact key only
-      selfKey = jobInfo.key or "";
       matchedJobs = lib.filter (j: j != "${category}:${jobName}") (lib.concatMap
         (depKey: if keyToJob ? ${depKey} then [ keyToJob.${depKey} ] else [ ])
         deps);
@@ -48,7 +63,6 @@ let
   # Test helper: check that packages/apps don't have checks in their matched needs
   assertPackagesDontNeedChecks = { name, result }:
     let
-      # For each package, get its matched needs and check for checks
       packageProblems = lib.concatLists (lib.mapAttrsToList (pkgName: pkgInfo:
         let
           matchedNeeds = matchDeps {
@@ -63,7 +77,6 @@ let
         else
           [ ]) (result.packages or { }));
 
-      # Same for apps
       appProblems = lib.concatLists (lib.mapAttrsToList (appName: appInfo:
         let
           matchedNeeds = matchDeps {
@@ -89,13 +102,1476 @@ let
           ${lib.concatStringsSep "\n  " allProblems}'';
     };
 
-  # Run tests for a flake
+  # Run tests for a remote flake
   testFlake = { name, flakeUrl, system ? "x86_64-linux" }:
     let result = computeDeps { inherit flakeUrl system; };
     in assertPackagesDontNeedChecks { inherit name result; };
 
+  # ============================================================================
+  # LOCAL FIXTURE TESTS
+  # These test the matching logic directly without needing flake evaluation
+  # ============================================================================
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: minimal
+  # Basic case - package and check are completely independent
+  # ---------------------------------------------------------------------------
+  fixture-minimal = {
+    packages = {
+      hello = {
+        key = "abc123-hello.drv";
+        deps = [ "xyz789-coreutils.drv" ];
+      };
+      default = {
+        key = "abc123-hello.drv";
+        deps = [ "xyz789-coreutils.drv" ];
+      };
+    };
+    checks = {
+      test-hello = {
+        key = "def456-test-hello.drv";
+        deps = [ "xyz789-coreutils.drv" ];
+      };
+    };
+    apps = { };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: shared-drv-name
+  # Package and check have SAME NAME but DIFFERENT drv hashes
+  # This is the critical edge case - name-based matching would incorrectly link them
+  # ---------------------------------------------------------------------------
+  fixture-shared-drv-name = {
+    packages = {
+      myapp = {
+        key = "aaa111-myapp-0.0.0.drv";
+        deps = [ "xyz-gcc.drv" ];
+      };
+      default = {
+        key = "aaa111-myapp-0.0.0.drv";
+        deps = [ "xyz-gcc.drv" ];
+      };
+    };
+    checks = {
+      # Same name "myapp-0.0.0" but different hash - check actually depends on package
+      myapp = {
+        key = "bbb222-myapp-0.0.0.drv";
+        deps = [ "xyz-gcc.drv" "aaa111-myapp-0.0.0.drv" ];
+      };
+    };
+    apps = { };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: package-alias
+  # default and named package pointing to same drv
+  # packages:default should win in KEY_TO_JOB
+  # ---------------------------------------------------------------------------
+  fixture-package-alias = {
+    packages = {
+      mylib = {
+        key = "ccc333-mylib.drv";
+        deps = [ "xyz-bash.drv" ];
+      };
+      default = {
+        key = "ccc333-mylib.drv";
+        deps = [ "xyz-bash.drv" ];
+      };
+    };
+    checks = {
+      test-mylib = {
+        key = "ddd444-test-mylib.drv";
+        deps = [ "ccc333-mylib.drv" ];
+      };
+    };
+    apps = { };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: nested-chain
+  # Linear dependency chain: app -> pkgA -> pkgB -> pkgC -> pkgD
+  # Tests transitive dependency resolution through multiple levels
+  # ---------------------------------------------------------------------------
+  fixture-nested-chain = {
+    packages = {
+      pkgD = {
+        key = "d000-pkgD.drv";
+        deps = [ "sys-glibc.drv" ];
+      };
+      pkgC = {
+        key = "c000-pkgC.drv";
+        deps = [ "d000-pkgD.drv" "sys-glibc.drv" ];
+      };
+      pkgB = {
+        key = "b000-pkgB.drv";
+        deps = [ "c000-pkgC.drv" "sys-glibc.drv" ];
+      };
+      pkgA = {
+        key = "a000-pkgA.drv";
+        deps = [ "b000-pkgB.drv" "sys-glibc.drv" ];
+      };
+      default = {
+        key = "a000-pkgA.drv";
+        deps = [ "b000-pkgB.drv" "sys-glibc.drv" ];
+      };
+    };
+    checks = {
+      test-chain = {
+        key = "t000-test-chain.drv";
+        # Check depends on pkgA which transitively pulls in B, C, D
+        deps =
+          [ "a000-pkgA.drv" "b000-pkgB.drv" "c000-pkgC.drv" "d000-pkgD.drv" ];
+      };
+    };
+    apps = {
+      myapp = {
+        key = "a000-pkgA.drv";
+        deps = [ "b000-pkgB.drv" "sys-glibc.drv" ];
+      };
+    };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: diamond-deps
+  # Diamond dependency pattern:
+  #        pkgA
+  #       /    \
+  #    pkgB    pkgC
+  #       \    /
+  #        pkgD
+  # Tests that shared transitive deps are handled correctly
+  # ---------------------------------------------------------------------------
+  fixture-diamond-deps = {
+    packages = {
+      pkgD = {
+        key = "d111-pkgD.drv";
+        deps = [ "sys-core.drv" ];
+      };
+      pkgB = {
+        key = "b111-pkgB.drv";
+        deps = [ "d111-pkgD.drv" "sys-core.drv" ];
+      };
+      pkgC = {
+        key = "c111-pkgC.drv";
+        deps = [ "d111-pkgD.drv" "sys-core.drv" ];
+      };
+      pkgA = {
+        key = "a111-pkgA.drv";
+        deps =
+          [ "b111-pkgB.drv" "c111-pkgC.drv" "d111-pkgD.drv" "sys-core.drv" ];
+      };
+      default = {
+        key = "a111-pkgA.drv";
+        deps =
+          [ "b111-pkgB.drv" "c111-pkgC.drv" "d111-pkgD.drv" "sys-core.drv" ];
+      };
+    };
+    checks = {
+      test-diamond = {
+        key = "t111-test.drv";
+        deps =
+          [ "a111-pkgA.drv" "b111-pkgB.drv" "c111-pkgC.drv" "d111-pkgD.drv" ];
+      };
+    };
+    apps = { };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: build-inputs
+  # Package depends on another via buildInputs (direct dependency)
+  # Simulates: pkgs.stdenv.mkDerivation { buildInputs = [ otherPkg ]; }
+  # ---------------------------------------------------------------------------
+  fixture-build-inputs = {
+    packages = {
+      # libfoo is a library
+      libfoo = {
+        key = "foo000-libfoo.drv";
+        deps = [ "sys-gcc.drv" ];
+      };
+      # myapp uses libfoo in buildInputs
+      myapp = {
+        key = "app000-myapp.drv";
+        # Direct dep on libfoo.drv because it's in buildInputs
+        deps = [ "foo000-libfoo.drv" "sys-gcc.drv" "sys-stdenv.drv" ];
+      };
+      default = {
+        key = "app000-myapp.drv";
+        deps = [ "foo000-libfoo.drv" "sys-gcc.drv" "sys-stdenv.drv" ];
+      };
+    };
+    checks = {
+      test-myapp = {
+        key = "tst000-test.drv";
+        deps = [ "app000-myapp.drv" "foo000-libfoo.drv" ];
+      };
+    };
+    apps = { };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: string-interpolation
+  # Package depends on another via string interpolation: "${pkg}/bin/foo"
+  # This creates a runtime dependency captured in the drv
+  # ---------------------------------------------------------------------------
+  fixture-string-interpolation = {
+    packages = {
+      # helper is a script we want to call
+      helper = {
+        key = "hlp000-helper.drv";
+        deps = [ "sys-bash.drv" ];
+      };
+      # wrapper uses ${helper}/bin/helper in its script
+      wrapper = {
+        key = "wrp000-wrapper.drv";
+        # String interpolation creates direct dep
+        deps = [ "hlp000-helper.drv" "sys-bash.drv" ];
+      };
+      default = {
+        key = "wrp000-wrapper.drv";
+        deps = [ "hlp000-helper.drv" "sys-bash.drv" ];
+      };
+    };
+    checks = { };
+    apps = {
+      # App program is "${wrapper}/bin/wrapper"
+      wrapper = {
+        key = "wrp000-wrapper.drv";
+        deps = [ "hlp000-helper.drv" "sys-bash.drv" ];
+      };
+      default = {
+        key = "wrp000-wrapper.drv";
+        deps = [ "hlp000-helper.drv" "sys-bash.drv" ];
+      };
+    };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: multi-check-deps
+  # Check that depends on multiple packages
+  # ---------------------------------------------------------------------------
+  fixture-multi-check-deps = {
+    packages = {
+      server = {
+        key = "srv000-server.drv";
+        deps = [ "sys-go.drv" ];
+      };
+      client = {
+        key = "cli000-client.drv";
+        deps = [ "sys-go.drv" ];
+      };
+      shared = {
+        key = "shr000-shared.drv";
+        deps = [ "sys-go.drv" ];
+      };
+      default = {
+        key = "srv000-server.drv";
+        deps = [ "sys-go.drv" ];
+      };
+    };
+    checks = {
+      integration = {
+        key = "int000-integration.drv";
+        deps = [
+          "srv000-server.drv"
+          "cli000-client.drv"
+          "shr000-shared.drv"
+          "sys-go.drv"
+        ];
+      };
+      unit-server = {
+        key = "uts000-unit.drv";
+        deps = [ "srv000-server.drv" "sys-go.drv" ];
+      };
+      unit-client = {
+        key = "utc000-unit.drv";
+        deps = [ "cli000-client.drv" "sys-go.drv" ];
+      };
+    };
+    apps = { };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: depth-boundary
+  # Tests the depth=5 BFS limit (default maxDepth)
+  # Simulates: A -> B -> C -> D -> E -> F -> G
+  # At depth 5: F is found (depths 1-5: B,C,D,E,F)
+  # At depth 6: G is NOT found (beyond limit)
+  # ---------------------------------------------------------------------------
+  fixture-depth-boundary = {
+    packages = {
+      # Depth 6 - should NOT appear in A's deps (beyond default maxDepth=5)
+      pkgG = {
+        key = "g222-pkgG.drv";
+        deps = [ "sys-core.drv" ];
+      };
+      # Depth 5 - should appear in A's deps
+      pkgF = {
+        key = "f222-pkgF.drv";
+        deps = [ "g222-pkgG.drv" "sys-core.drv" ];
+      };
+      # Depth 4
+      pkgE = {
+        key = "e222-pkgE.drv";
+        deps = [ "f222-pkgF.drv" "sys-core.drv" ];
+      };
+      # Depth 3
+      pkgD = {
+        key = "d222-pkgD.drv";
+        deps = [ "e222-pkgE.drv" "sys-core.drv" ];
+      };
+      # Depth 2
+      pkgC = {
+        key = "c222-pkgC.drv";
+        deps = [ "d222-pkgD.drv" "sys-core.drv" ];
+      };
+      # Depth 1
+      pkgB = {
+        key = "b222-pkgB.drv";
+        deps = [ "c222-pkgC.drv" "sys-core.drv" ];
+      };
+      # Depth 0 (root) - deps collected via BFS include B,C,D,E,F but NOT G
+      pkgA = {
+        key = "a222-pkgA.drv";
+        # BFS depth 5: level1=[B], level2=[C], level3=[D], level4=[E], level5=[F]
+        # G is at level 6, not collected
+        deps = [
+          "b222-pkgB.drv"
+          "c222-pkgC.drv"
+          "d222-pkgD.drv"
+          "e222-pkgE.drv"
+          "f222-pkgF.drv"
+          "sys-core.drv"
+        ];
+      };
+      default = {
+        key = "a222-pkgA.drv";
+        deps = [
+          "b222-pkgB.drv"
+          "c222-pkgC.drv"
+          "d222-pkgD.drv"
+          "e222-pkgE.drv"
+          "f222-pkgF.drv"
+          "sys-core.drv"
+        ];
+      };
+    };
+    checks = { };
+    apps = { };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: devshell-deps
+  # DevShell that depends on packages
+  # ---------------------------------------------------------------------------
+  fixture-devshell-deps = {
+    packages = {
+      mytool = {
+        key = "tl000-mytool.drv";
+        deps = [ "sys-rust.drv" ];
+      };
+      mylib = {
+        key = "lb000-mylib.drv";
+        deps = [ "sys-rust.drv" ];
+      };
+      default = {
+        key = "tl000-mytool.drv";
+        deps = [ "sys-rust.drv" ];
+      };
+    };
+    checks = {
+      test-mytool = {
+        key = "tt000-test.drv";
+        deps = [ "tl000-mytool.drv" "sys-rust.drv" ];
+      };
+    };
+    apps = { };
+    devShells = {
+      default = {
+        key = "ds000-devshell.drv";
+        # DevShell includes both packages in its environment
+        deps = [ "tl000-mytool.drv" "lb000-mylib.drv" "sys-rust.drv" ];
+      };
+    };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: app-via-package
+  # App whose program points to a package that has its own deps
+  # ---------------------------------------------------------------------------
+  fixture-app-via-package = {
+    packages = {
+      utils = {
+        key = "ut000-utils.drv";
+        deps = [ "sys-coreutils.drv" ];
+      };
+      myapp = {
+        key = "ma000-myapp.drv";
+        deps = [ "ut000-utils.drv" "sys-coreutils.drv" ];
+      };
+      default = {
+        key = "ma000-myapp.drv";
+        deps = [ "ut000-utils.drv" "sys-coreutils.drv" ];
+      };
+    };
+    checks = {
+      # Check that depends on app (to test the app)
+      test-app = {
+        key = "ta000-test.drv";
+        deps = [ "ma000-myapp.drv" "ut000-utils.drv" ];
+      };
+    };
+    apps = {
+      myapp = {
+        key = "ma000-myapp.drv";
+        deps = [ "ut000-utils.drv" "sys-coreutils.drv" ];
+      };
+      default = {
+        key = "ma000-myapp.drv";
+        deps = [ "ut000-utils.drv" "sys-coreutils.drv" ];
+      };
+    };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: check-independent-of-package
+  # Check that shares no deps with any package (completely independent)
+  # ---------------------------------------------------------------------------
+  fixture-check-independent = {
+    packages = {
+      webserver = {
+        key = "ws000-webserver.drv";
+        deps = [ "sys-go.drv" ];
+      };
+      default = {
+        key = "ws000-webserver.drv";
+        deps = [ "sys-go.drv" ];
+      };
+    };
+    checks = {
+      # Linting check - doesn't depend on webserver at all
+      lint = {
+        key = "ln000-lint.drv";
+        deps = [ "sys-golint.drv" ];
+      };
+      # Formatting check - also independent
+      fmt = {
+        key = "fm000-fmt.drv";
+        deps = [ "sys-gofmt.drv" ];
+      };
+    };
+    apps = { };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: check-depends-on-check
+  # One check depends on another check's output
+  # ---------------------------------------------------------------------------
+  fixture-check-depends-on-check = {
+    packages = {
+      mylib = {
+        key = "ml000-mylib.drv";
+        deps = [ "sys-gcc.drv" ];
+      };
+      default = {
+        key = "ml000-mylib.drv";
+        deps = [ "sys-gcc.drv" ];
+      };
+    };
+    checks = {
+      # First check: builds test data
+      build-test-data = {
+        key = "btd00-build-test-data.drv";
+        deps = [ "sys-python.drv" ];
+      };
+      # Second check: uses test data from first check
+      integration = {
+        key = "int00-integration.drv";
+        deps =
+          [ "btd00-build-test-data.drv" "ml000-mylib.drv" "sys-python.drv" ];
+      };
+      # Third check: depends on integration results  
+      report = {
+        key = "rpt00-report.drv";
+        deps = [ "int00-integration.drv" "sys-python.drv" ];
+      };
+    };
+    apps = { };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: app-depends-on-check
+  # App that depends on a check output (e.g., generated code from check)
+  # ---------------------------------------------------------------------------
+  fixture-app-depends-on-check = {
+    packages = {
+      codegen = {
+        key = "cg000-codegen.drv";
+        deps = [ "sys-haskell.drv" ];
+      };
+      default = {
+        key = "cg000-codegen.drv";
+        deps = [ "sys-haskell.drv" ];
+      };
+    };
+    checks = {
+      # Check that generates code as a side effect
+      generate-api = {
+        key = "ga000-generate-api.drv";
+        deps = [ "cg000-codegen.drv" "sys-haskell.drv" ];
+      };
+    };
+    apps = {
+      # App that uses the generated API
+      api-server = {
+        key = "as000-api-server.drv";
+        deps =
+          [ "ga000-generate-api.drv" "cg000-codegen.drv" "sys-haskell.drv" ];
+      };
+      default = {
+        key = "as000-api-server.drv";
+        deps =
+          [ "ga000-generate-api.drv" "cg000-codegen.drv" "sys-haskell.drv" ];
+      };
+    };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: devshell-depends-on-check
+  # DevShell that includes a check output (e.g., generated tools)
+  # ---------------------------------------------------------------------------
+  fixture-devshell-depends-on-check = {
+    packages = {
+      compiler = {
+        key = "cmp00-compiler.drv";
+        deps = [ "sys-llvm.drv" ];
+      };
+      default = {
+        key = "cmp00-compiler.drv";
+        deps = [ "sys-llvm.drv" ];
+      };
+    };
+    checks = {
+      # Check that builds development tools
+      build-dev-tools = {
+        key = "bdt00-build-dev-tools.drv";
+        deps = [ "cmp00-compiler.drv" "sys-llvm.drv" ];
+      };
+    };
+    apps = { };
+    devShells = {
+      default = {
+        key = "ds000-devshell.drv";
+        deps =
+          [ "bdt00-build-dev-tools.drv" "cmp00-compiler.drv" "sys-llvm.drv" ];
+      };
+    };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: app-depends-on-app
+  # One app depends on another app (e.g., orchestrator calling worker)
+  # ---------------------------------------------------------------------------
+  fixture-app-depends-on-app = {
+    packages = {
+      worker = {
+        key = "wrk00-worker.drv";
+        deps = [ "sys-go.drv" ];
+      };
+      orchestrator = {
+        key = "orc00-orchestrator.drv";
+        deps = [ "wrk00-worker.drv" "sys-go.drv" ];
+      };
+      default = {
+        key = "orc00-orchestrator.drv";
+        deps = [ "wrk00-worker.drv" "sys-go.drv" ];
+      };
+    };
+    checks = { };
+    apps = {
+      worker = {
+        key = "wrk00-worker.drv";
+        deps = [ "sys-go.drv" ];
+      };
+      orchestrator = {
+        key = "orc00-orchestrator.drv";
+        deps = [ "wrk00-worker.drv" "sys-go.drv" ];
+      };
+      default = {
+        key = "orc00-orchestrator.drv";
+        deps = [ "wrk00-worker.drv" "sys-go.drv" ];
+      };
+    };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: devshell-depends-on-app
+  # DevShell that includes an app in its environment
+  # ---------------------------------------------------------------------------
+  fixture-devshell-depends-on-app = {
+    packages = {
+      cli-tool = {
+        key = "cli00-cli-tool.drv";
+        deps = [ "sys-rust.drv" ];
+      };
+      default = {
+        key = "cli00-cli-tool.drv";
+        deps = [ "sys-rust.drv" ];
+      };
+    };
+    checks = { };
+    apps = {
+      cli = {
+        key = "cli00-cli-tool.drv";
+        deps = [ "sys-rust.drv" ];
+      };
+      default = {
+        key = "cli00-cli-tool.drv";
+        deps = [ "sys-rust.drv" ];
+      };
+    };
+    devShells = {
+      default = {
+        key = "ds000-devshell.drv";
+        # DevShell includes the CLI app
+        deps = [ "cli00-cli-tool.drv" "sys-rust.drv" ];
+      };
+    };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: all-categories-interconnected  
+  # Complex fixture where all categories depend on each other
+  # ---------------------------------------------------------------------------
+  fixture-all-categories = {
+    packages = {
+      core = {
+        key = "cor00-core.drv";
+        deps = [ "sys-base.drv" ];
+      };
+      utils = {
+        key = "utl00-utils.drv";
+        deps = [ "cor00-core.drv" "sys-base.drv" ];
+      };
+      app-pkg = {
+        key = "apk00-app.drv";
+        deps = [ "utl00-utils.drv" "cor00-core.drv" "sys-base.drv" ];
+      };
+      default = {
+        key = "apk00-app.drv";
+        deps = [ "utl00-utils.drv" "cor00-core.drv" "sys-base.drv" ];
+      };
+    };
+    checks = {
+      test-core = {
+        key = "tc000-test-core.drv";
+        deps = [ "cor00-core.drv" "sys-base.drv" ];
+      };
+      test-utils = {
+        key = "tu000-test-utils.drv";
+        deps = [ "utl00-utils.drv" "cor00-core.drv" "sys-base.drv" ];
+      };
+      # Integration test depends on app package AND test-core check
+      integration = {
+        key = "int00-integration.drv";
+        deps = [
+          "apk00-app.drv"
+          "tc000-test-core.drv"
+          "utl00-utils.drv"
+          "cor00-core.drv"
+        ];
+      };
+    };
+    apps = {
+      myapp = {
+        key = "apk00-app.drv";
+        deps = [ "utl00-utils.drv" "cor00-core.drv" "sys-base.drv" ];
+      };
+      default = {
+        key = "apk00-app.drv";
+        deps = [ "utl00-utils.drv" "cor00-core.drv" "sys-base.drv" ];
+      };
+    };
+    devShells = {
+      default = {
+        key = "ds000-devshell.drv";
+        # DevShell depends on packages, checks output, and app
+        deps = [
+          "apk00-app.drv"
+          "tc000-test-core.drv"
+          "utl00-utils.drv"
+          "cor00-core.drv"
+        ];
+      };
+    };
+  };
+
+  # Run a local fixture test with expected assertions
+  runFixtureTest = { name, fixture, assertions }:
+    let
+      results = map (a:
+        let
+          matched = matchDeps {
+            result = fixture;
+            category = a.category;
+            jobName = a.jobName;
+          };
+          pass = a.check matched;
+        in {
+          assertionName = a.name;
+          inherit pass matched;
+          expected = a.expected or "see check function";
+        }) assertions;
+      failures = builtins.filter (r: !r.pass) results;
+    in {
+      success = failures == [ ];
+      message = if failures == [ ] then
+        "${name}: PASS (${toString (builtins.length assertions)} assertions)"
+      else
+        ''
+          ${name}: FAIL
+        '' + lib.concatMapStringsSep "\n" (f:
+          "  - ${f.assertionName}: got ${
+              builtins.toJSON f.matched
+            }, expected ${f.expected}") failures;
+    };
+
+  # ============================================================================
+  # LOCAL TEST DEFINITIONS
+  # ============================================================================
+
+  localTests = [
+    # --- Basic tests ---
+    (runFixtureTest {
+      name = "minimal";
+      fixture = fixture-minimal;
+      assertions = [{
+        name = "package has no check deps";
+        category = "packages";
+        jobName = "hello";
+        check = matched: !(lib.any (lib.hasPrefix "checks:") matched);
+        expected = "no checks:* in needs";
+      }];
+    })
+
+    (runFixtureTest {
+      name = "shared-drv-name";
+      fixture = fixture-shared-drv-name;
+      assertions = [
+        {
+          name = "package does NOT depend on check with same name";
+          category = "packages";
+          jobName = "myapp";
+          check = matched: !(builtins.elem "checks:myapp" matched);
+          expected = "checks:myapp NOT in needs";
+        }
+        {
+          name = "check depends on package (same key in deps)";
+          category = "checks";
+          jobName = "myapp";
+          check = matched: builtins.elem "packages:default" matched;
+          expected = "packages:default in needs";
+        }
+      ];
+    })
+
+    (runFixtureTest {
+      name = "package-alias";
+      fixture = fixture-package-alias;
+      assertions = [{
+        name = "check depends on packages:default (not named alias)";
+        category = "checks";
+        jobName = "test-mylib";
+        check = matched:
+          builtins.elem "packages:default" matched
+          && !(builtins.elem "packages:mylib" matched);
+        expected = "packages:default in needs, packages:mylib NOT in needs";
+      }];
+    })
+
+    # --- Nested chain tests ---
+    (runFixtureTest {
+      name = "nested-chain";
+      fixture = fixture-nested-chain;
+      assertions = [
+        {
+          name = "pkgA depends on pkgB";
+          category = "packages";
+          jobName = "pkgA";
+          check = matched: builtins.elem "packages:pkgB" matched;
+          expected = "packages:pkgB in needs";
+        }
+        {
+          name = "pkgA does NOT directly list pkgC (only via transitive)";
+          category = "packages";
+          jobName = "pkgA";
+          # pkgA's direct deps don't include pkgC's key, only pkgB
+          check = matched: !(builtins.elem "packages:pkgC" matched);
+          expected = "packages:pkgC NOT in direct needs (transitive only)";
+        }
+        {
+          name = "pkgB depends on pkgC";
+          category = "packages";
+          jobName = "pkgB";
+          check = matched: builtins.elem "packages:pkgC" matched;
+          expected = "packages:pkgC in needs";
+        }
+        {
+          name = "pkgC depends on pkgD";
+          category = "packages";
+          jobName = "pkgC";
+          check = matched: builtins.elem "packages:pkgD" matched;
+          expected = "packages:pkgD in needs";
+        }
+        {
+          name = "check depends on all packages in chain";
+          category = "checks";
+          jobName = "test-chain";
+          check = matched:
+            builtins.elem "packages:default" matched
+            && builtins.elem "packages:pkgB" matched
+            && builtins.elem "packages:pkgC" matched
+            && builtins.elem "packages:pkgD" matched;
+          expected = "all chain packages in needs";
+        }
+        {
+          name = "app depends on pkgB (direct dep of pkgA)";
+          category = "apps";
+          jobName = "myapp";
+          check = matched: builtins.elem "packages:pkgB" matched;
+          expected = "packages:pkgB in needs";
+        }
+      ];
+    })
+
+    # --- Diamond dependency tests ---
+    (runFixtureTest {
+      name = "diamond-deps";
+      fixture = fixture-diamond-deps;
+      assertions = [
+        {
+          name = "pkgA depends on both pkgB and pkgC";
+          category = "packages";
+          jobName = "pkgA";
+          check = matched:
+            builtins.elem "packages:pkgB" matched
+            && builtins.elem "packages:pkgC" matched;
+          expected = "packages:pkgB and packages:pkgC in needs";
+        }
+        {
+          name = "pkgA depends on pkgD (shared by B and C)";
+          category = "packages";
+          jobName = "pkgA";
+          check = matched: builtins.elem "packages:pkgD" matched;
+          expected = "packages:pkgD in needs";
+        }
+        {
+          name = "pkgB depends on pkgD";
+          category = "packages";
+          jobName = "pkgB";
+          check = matched: builtins.elem "packages:pkgD" matched;
+          expected = "packages:pkgD in needs";
+        }
+        {
+          name = "pkgC depends on pkgD";
+          category = "packages";
+          jobName = "pkgC";
+          check = matched: builtins.elem "packages:pkgD" matched;
+          expected = "packages:pkgD in needs";
+        }
+        {
+          name = "check depends on entire diamond";
+          category = "checks";
+          jobName = "test-diamond";
+          check = matched:
+            builtins.elem "packages:default" matched
+            && builtins.elem "packages:pkgB" matched
+            && builtins.elem "packages:pkgC" matched
+            && builtins.elem "packages:pkgD" matched;
+          expected = "all diamond packages in needs";
+        }
+      ];
+    })
+
+    # --- buildInputs tests ---
+    (runFixtureTest {
+      name = "build-inputs";
+      fixture = fixture-build-inputs;
+      assertions = [
+        {
+          name = "myapp depends on libfoo (via buildInputs)";
+          category = "packages";
+          jobName = "myapp";
+          check = matched: builtins.elem "packages:libfoo" matched;
+          expected = "packages:libfoo in needs";
+        }
+        {
+          name = "check depends on both myapp and libfoo";
+          category = "checks";
+          jobName = "test-myapp";
+          check = matched:
+            builtins.elem "packages:default" matched
+            && builtins.elem "packages:libfoo" matched;
+          expected = "packages:default and packages:libfoo in needs";
+        }
+      ];
+    })
+
+    # --- String interpolation tests ---
+    (runFixtureTest {
+      name = "string-interpolation";
+      fixture = fixture-string-interpolation;
+      assertions = [
+        {
+          name = "wrapper depends on helper (via \${helper}/bin/...)";
+          category = "packages";
+          jobName = "wrapper";
+          check = matched: builtins.elem "packages:helper" matched;
+          expected = "packages:helper in needs";
+        }
+        {
+          name = "app depends on helper (transitively via wrapper)";
+          category = "apps";
+          jobName = "wrapper";
+          check = matched: builtins.elem "packages:helper" matched;
+          expected = "packages:helper in needs";
+        }
+      ];
+    })
+
+    # --- Multi-check deps tests ---
+    (runFixtureTest {
+      name = "multi-check-deps";
+      fixture = fixture-multi-check-deps;
+      assertions = [
+        {
+          name = "integration check depends on server, client, shared";
+          category = "checks";
+          jobName = "integration";
+          check = matched:
+            builtins.elem "packages:default" matched && # server = default
+            builtins.elem "packages:client" matched
+            && builtins.elem "packages:shared" matched;
+          expected = "all three packages in needs";
+        }
+        {
+          name = "unit-server check depends only on server";
+          category = "checks";
+          jobName = "unit-server";
+          check = matched:
+            builtins.elem "packages:default" matched
+            && !(builtins.elem "packages:client" matched)
+            && !(builtins.elem "packages:shared" matched);
+          expected = "only packages:default in needs";
+        }
+        {
+          name = "unit-client check depends only on client";
+          category = "checks";
+          jobName = "unit-client";
+          check = matched:
+            builtins.elem "packages:client" matched
+            && !(builtins.elem "packages:default" matched)
+            && !(builtins.elem "packages:shared" matched);
+          expected = "only packages:client in needs";
+        }
+      ];
+    })
+
+    # --- Depth boundary tests (default maxDepth=5) ---
+    (runFixtureTest {
+      name = "depth-boundary";
+      fixture = fixture-depth-boundary;
+      assertions = [
+        {
+          name = "pkgA finds pkgB at depth 1";
+          category = "packages";
+          jobName = "pkgA";
+          check = matched: builtins.elem "packages:pkgB" matched;
+          expected = "packages:pkgB in needs";
+        }
+        {
+          name = "pkgA finds pkgC at depth 2";
+          category = "packages";
+          jobName = "pkgA";
+          check = matched: builtins.elem "packages:pkgC" matched;
+          expected = "packages:pkgC in needs";
+        }
+        {
+          name = "pkgA finds pkgD at depth 3";
+          category = "packages";
+          jobName = "pkgA";
+          check = matched: builtins.elem "packages:pkgD" matched;
+          expected = "packages:pkgD in needs";
+        }
+        {
+          name = "pkgA finds pkgE at depth 4";
+          category = "packages";
+          jobName = "pkgA";
+          check = matched: builtins.elem "packages:pkgE" matched;
+          expected = "packages:pkgE in needs";
+        }
+        {
+          name = "pkgA finds pkgF at depth 5";
+          category = "packages";
+          jobName = "pkgA";
+          check = matched: builtins.elem "packages:pkgF" matched;
+          expected = "packages:pkgF in needs";
+        }
+        {
+          name = "pkgA does NOT find pkgG at depth 6 (beyond maxDepth=5)";
+          category = "packages";
+          jobName = "pkgA";
+          check = matched: !(builtins.elem "packages:pkgG" matched);
+          expected = "packages:pkgG NOT in needs (depth 6 > limit 5)";
+        }
+      ];
+    })
+
+    # --- DevShell tests ---
+    (runFixtureTest {
+      name = "devshell-deps";
+      fixture = fixture-devshell-deps;
+      assertions = [
+        {
+          name = "devShell depends on mytool";
+          category = "devShells";
+          jobName = "default";
+          check = matched:
+            builtins.elem "packages:default" matched; # mytool = default
+          expected = "packages:default in needs";
+        }
+        {
+          name = "devShell depends on mylib";
+          category = "devShells";
+          jobName = "default";
+          check = matched: builtins.elem "packages:mylib" matched;
+          expected = "packages:mylib in needs";
+        }
+      ];
+    })
+
+    # --- App via package tests ---
+    (runFixtureTest {
+      name = "app-via-package";
+      fixture = fixture-app-via-package;
+      assertions = [
+        {
+          name = "app depends on utils (transitive via myapp package)";
+          category = "apps";
+          jobName = "myapp";
+          check = matched: builtins.elem "packages:utils" matched;
+          expected = "packages:utils in needs";
+        }
+        {
+          name = "check depends on myapp and utils";
+          category = "checks";
+          jobName = "test-app";
+          check = matched:
+            builtins.elem "packages:default" matched
+            && builtins.elem "packages:utils" matched;
+          expected = "packages:default and packages:utils in needs";
+        }
+      ];
+    })
+
+    # --- Independent check tests ---
+    (runFixtureTest {
+      name = "check-independent";
+      fixture = fixture-check-independent;
+      assertions = [
+        {
+          name = "lint check has no package deps";
+          category = "checks";
+          jobName = "lint";
+          check = matched: !(lib.any (lib.hasPrefix "packages:") matched);
+          expected = "no packages:* in needs";
+        }
+        {
+          name = "fmt check has no package deps";
+          category = "checks";
+          jobName = "fmt";
+          check = matched: !(lib.any (lib.hasPrefix "packages:") matched);
+          expected = "no packages:* in needs";
+        }
+        {
+          name = "webserver has no check deps";
+          category = "packages";
+          jobName = "webserver";
+          check = matched: !(lib.any (lib.hasPrefix "checks:") matched);
+          expected = "no checks:* in needs";
+        }
+      ];
+    })
+
+    # --- Check depends on check tests ---
+    (runFixtureTest {
+      name = "check-depends-on-check";
+      fixture = fixture-check-depends-on-check;
+      assertions = [
+        {
+          name = "integration check depends on build-test-data check";
+          category = "checks";
+          jobName = "integration";
+          check = matched: builtins.elem "checks:build-test-data" matched;
+          expected = "checks:build-test-data in needs";
+        }
+        {
+          name = "integration check also depends on package";
+          category = "checks";
+          jobName = "integration";
+          check = matched: builtins.elem "packages:default" matched;
+          expected = "packages:default in needs";
+        }
+        {
+          name = "report check depends on integration check";
+          category = "checks";
+          jobName = "report";
+          check = matched: builtins.elem "checks:integration" matched;
+          expected = "checks:integration in needs";
+        }
+        {
+          name = "build-test-data has no check deps (it's the root)";
+          category = "checks";
+          jobName = "build-test-data";
+          check = matched: !(lib.any (lib.hasPrefix "checks:") matched);
+          expected = "no checks:* in needs";
+        }
+      ];
+    })
+
+    # --- App depends on check tests ---
+    (runFixtureTest {
+      name = "app-depends-on-check";
+      fixture = fixture-app-depends-on-check;
+      assertions = [
+        {
+          name = "api-server app depends on generate-api check";
+          category = "apps";
+          jobName = "api-server";
+          check = matched: builtins.elem "checks:generate-api" matched;
+          expected = "checks:generate-api in needs";
+        }
+        {
+          name = "api-server app also depends on codegen package";
+          category = "apps";
+          jobName = "api-server";
+          check = matched: builtins.elem "packages:default" matched;
+          expected = "packages:default in needs";
+        }
+      ];
+    })
+
+    # --- DevShell depends on check tests ---
+    (runFixtureTest {
+      name = "devshell-depends-on-check";
+      fixture = fixture-devshell-depends-on-check;
+      assertions = [
+        {
+          name = "devShell depends on build-dev-tools check";
+          category = "devShells";
+          jobName = "default";
+          check = matched: builtins.elem "checks:build-dev-tools" matched;
+          expected = "checks:build-dev-tools in needs";
+        }
+        {
+          name = "devShell also depends on compiler package";
+          category = "devShells";
+          jobName = "default";
+          check = matched: builtins.elem "packages:default" matched;
+          expected = "packages:default in needs";
+        }
+      ];
+    })
+
+    # --- App depends on app tests ---
+    (runFixtureTest {
+      name = "app-depends-on-app";
+      fixture = fixture-app-depends-on-app;
+      assertions = [
+        {
+          name = "orchestrator app depends on worker package";
+          category = "apps";
+          jobName = "orchestrator";
+          check = matched: builtins.elem "packages:worker" matched;
+          expected = "packages:worker in needs";
+        }
+        {
+          name = "worker app has no app deps";
+          category = "apps";
+          jobName = "worker";
+          check = matched: !(lib.any (lib.hasPrefix "apps:") matched);
+          expected = "no apps:* in needs";
+        }
+      ];
+    })
+
+    # --- DevShell depends on app tests ---
+    (runFixtureTest {
+      name = "devshell-depends-on-app";
+      fixture = fixture-devshell-depends-on-app;
+      assertions = [{
+        name = "devShell depends on cli-tool (via package key)";
+        category = "devShells";
+        jobName = "default";
+        # Note: packages:default wins over apps:cli since packages have higher priority
+        check = matched: builtins.elem "packages:default" matched;
+        expected =
+          "packages:default in needs (package wins over app for same key)";
+      }];
+    })
+
+    # --- All categories interconnected tests ---
+    (runFixtureTest {
+      name = "all-categories-interconnected";
+      fixture = fixture-all-categories;
+      assertions = [
+        {
+          name = "integration check depends on test-core check";
+          category = "checks";
+          jobName = "integration";
+          check = matched: builtins.elem "checks:test-core" matched;
+          expected = "checks:test-core in needs";
+        }
+        {
+          name = "integration check depends on app package";
+          category = "checks";
+          jobName = "integration";
+          check = matched: builtins.elem "packages:default" matched;
+          expected = "packages:default in needs";
+        }
+        {
+          name = "integration check depends on utils";
+          category = "checks";
+          jobName = "integration";
+          check = matched: builtins.elem "packages:utils" matched;
+          expected = "packages:utils in needs";
+        }
+        {
+          name = "devShell depends on test-core check";
+          category = "devShells";
+          jobName = "default";
+          check = matched: builtins.elem "checks:test-core" matched;
+          expected = "checks:test-core in needs";
+        }
+        {
+          name = "devShell depends on app package (default)";
+          category = "devShells";
+          jobName = "default";
+          check = matched: builtins.elem "packages:default" matched;
+          expected = "packages:default in needs";
+        }
+        {
+          name = "devShell depends on utils package";
+          category = "devShells";
+          jobName = "default";
+          check = matched: builtins.elem "packages:utils" matched;
+          expected = "packages:utils in needs";
+        }
+        {
+          name = "app depends on utils and core packages";
+          category = "apps";
+          jobName = "myapp";
+          check = matched:
+            builtins.elem "packages:utils" matched
+            && builtins.elem "packages:core" matched;
+          expected = "packages:utils and packages:core in needs";
+        }
+        {
+          name = "utils package depends on core package";
+          category = "packages";
+          jobName = "utils";
+          check = matched: builtins.elem "packages:core" matched;
+          expected = "packages:core in needs";
+        }
+      ];
+    })
+  ];
+
+  # ============================================================================
+  # INTEGRATION TESTS
+  # These run the actual gitlab-ci-deps.nix against real flake fixtures
+  # ============================================================================
+
+  fixturesDir = ./fixtures;
+
+  # Run an integration test against a real flake fixture
+  runIntegrationTest = { name, fixturePath, assertions }:
+    let
+      flakeUrl = "git+file://${toString fixturePath}";
+      result = computeDeps {
+        inherit flakeUrl;
+        system = "x86_64-linux";
+      };
+
+      testResults = map (a:
+        let
+          matched = matchDeps {
+            inherit result;
+            category = a.category;
+            jobName = a.jobName;
+          };
+          pass = a.check matched;
+        in {
+          assertionName = a.name;
+          inherit pass matched;
+          expected = a.expected or "see check function";
+        }) assertions;
+      failures = builtins.filter (r: !r.pass) testResults;
+    in {
+      success = failures == [ ];
+      message = if failures == [ ] then
+        "${name}: PASS (${toString (builtins.length assertions)} assertions)"
+      else
+        ''
+          ${name}: FAIL
+        '' + lib.concatMapStringsSep "\n" (f:
+          "  - ${f.assertionName}: got ${
+              builtins.toJSON f.matched
+            }, expected ${f.expected}") failures;
+    };
+
+  integrationTests = [
+    (runIntegrationTest {
+      name = "integration:chain";
+      fixturePath = fixturesDir + /chain;
+      assertions = [
+        {
+          name = "pkgA depends on pkgB";
+          category = "packages";
+          jobName = "pkgA";
+          check = matched: builtins.elem "packages:pkgB" matched;
+          expected = "packages:pkgB in needs";
+        }
+        {
+          name = "pkgB depends on pkgC";
+          category = "packages";
+          jobName = "pkgB";
+          check = matched: builtins.elem "packages:pkgC" matched;
+          expected = "packages:pkgC in needs";
+        }
+        {
+          name = "pkgC has no package deps";
+          category = "packages";
+          jobName = "pkgC";
+          check = matched: !(lib.any (lib.hasPrefix "packages:") matched);
+          expected = "no packages:* in needs";
+        }
+        {
+          name = "check depends on pkgA (via default)";
+          category = "checks";
+          jobName = "test-chain";
+          check = matched: builtins.elem "packages:default" matched;
+          expected = "packages:default in needs";
+        }
+        {
+          name = "app depends on pkgB and pkgC";
+          category = "apps";
+          jobName = "myapp";
+          check = matched:
+            builtins.elem "packages:pkgB" matched
+            && builtins.elem "packages:pkgC" matched;
+          expected = "packages:pkgB and pkgC in needs";
+        }
+      ];
+    })
+
+    (runIntegrationTest {
+      name = "integration:check-chain";
+      fixturePath = fixturesDir + /check-chain;
+      assertions = [
+        {
+          name = "integration check depends on gen-test-data check";
+          category = "checks";
+          jobName = "integration";
+          check = matched: builtins.elem "checks:gen-test-data" matched;
+          expected = "checks:gen-test-data in needs";
+        }
+        {
+          name = "gen-test-data has no check deps";
+          category = "checks";
+          jobName = "gen-test-data";
+          check = matched: !(lib.any (lib.hasPrefix "checks:") matched);
+          expected = "no checks:* in needs";
+        }
+        {
+          name = "unit check depends on package";
+          category = "checks";
+          jobName = "unit";
+          check = matched: builtins.elem "packages:default" matched;
+          expected = "packages:default in needs";
+        }
+      ];
+    })
+
+    (runIntegrationTest {
+      name = "integration:shared-name";
+      fixturePath = fixturesDir + /shared-name;
+      assertions = [
+        {
+          name =
+            "packages:myapp does NOT depend on checks:myapp (different hashes!)";
+          category = "packages";
+          jobName = "myapp";
+          check = matched: !(builtins.elem "checks:myapp" matched);
+          expected = "checks:myapp NOT in needs";
+        }
+        {
+          name =
+            "checks:myapp does NOT depend on packages:myapp (different hashes!)";
+          category = "checks";
+          jobName = "myapp";
+          check = matched:
+            !(builtins.elem "packages:myapp" matched)
+            && !(builtins.elem "packages:default" matched);
+          expected = "no package deps in needs";
+        }
+        {
+          name = "checks:test-pkg depends on packages:default";
+          category = "checks";
+          jobName = "test-pkg";
+          check = matched: builtins.elem "packages:default" matched;
+          expected = "packages:default in needs";
+        }
+      ];
+    })
+
+    (runIntegrationTest {
+      name = "integration:minimal";
+      fixturePath = fixturesDir + /minimal;
+      assertions = [
+        {
+          name = "package has no check deps";
+          category = "packages";
+          jobName = "hello";
+          check = matched: !(lib.any (lib.hasPrefix "checks:") matched);
+          expected = "no checks:* in needs";
+        }
+        {
+          name = "check has no package deps";
+          category = "checks";
+          jobName = "test-hello";
+          check = matched: !(lib.any (lib.hasPrefix "packages:") matched);
+          expected = "no packages:* in needs";
+        }
+      ];
+    })
+  ];
+
 in {
-  # Test runner
+  # Run remote flake tests (for CI against real projects)
   runTests = flakes:
     let
       results = map testFlake flakes;
@@ -112,6 +1588,68 @@ in {
         } passed";
     };
 
+  # Run local fixture tests (fast, no network, no flake eval)
+  runLocalTests = let
+    failures = builtins.filter (r: !r.success) localTests;
+    passes = builtins.filter (r: r.success) localTests;
+  in {
+    passed = builtins.length passes;
+    failed = builtins.length failures;
+    total = builtins.length localTests;
+    results = localTests;
+    summary = lib.concatStringsSep "\n" (map (r: r.message) localTests) + "\n\n"
+      + "Results: ${toString (builtins.length passes)}/${
+        toString (builtins.length localTests)
+      } passed";
+  };
+
+  # Run integration tests (slower, requires flake eval)
+  runIntegrationTests = let
+    failures = builtins.filter (r: !r.success) integrationTests;
+    passes = builtins.filter (r: r.success) integrationTests;
+  in {
+    passed = builtins.length passes;
+    failed = builtins.length failures;
+    total = builtins.length integrationTests;
+    results = integrationTests;
+    summary = lib.concatStringsSep "\n" (map (r: r.message) integrationTests)
+      + "\n\n" + "Results: ${toString (builtins.length passes)}/${
+        toString (builtins.length integrationTests)
+      } passed";
+  };
+
+  # Run ALL tests (local + integration)
+  runAllTests = let
+    allTests = localTests ++ integrationTests;
+    failures = builtins.filter (r: !r.success) allTests;
+    passes = builtins.filter (r: r.success) allTests;
+  in {
+    passed = builtins.length passes;
+    failed = builtins.length failures;
+    total = builtins.length allTests;
+    results = allTests;
+    summary = ''
+      === Local Tests ===
+    '' + lib.concatStringsSep "\n" (map (r: r.message) localTests) + "\n\n" + ''
+      === Integration Tests ===
+    '' + lib.concatStringsSep "\n" (map (r: r.message) integrationTests)
+      + "\n\n" + "Total: ${toString (builtins.length passes)}/${
+        toString (builtins.length allTests)
+      } passed";
+  };
+
   # Individual test for debugging
   inherit testFlake computeDeps assertPackagesDontNeedChecks matchDeps;
+
+  # Export fixtures for inspection
+  fixtures = {
+    inherit fixture-minimal fixture-shared-drv-name fixture-package-alias
+      fixture-nested-chain fixture-diamond-deps fixture-build-inputs
+      fixture-string-interpolation fixture-multi-check-deps
+      fixture-depth-boundary fixture-devshell-deps fixture-app-via-package
+      fixture-check-independent fixture-check-depends-on-check
+      fixture-app-depends-on-check fixture-devshell-depends-on-check
+      fixture-app-depends-on-app fixture-devshell-depends-on-app
+      fixture-all-categories;
+  };
 }

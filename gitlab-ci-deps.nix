@@ -3,7 +3,7 @@
 # Pure Nix function to compute drv keys and transitive dependencies.
 # Called by the shell script with flakeUrl and system as arguments.
 #
-{ flakeUrl, system }:
+{ flakeUrl, system, maxDepth ? 5 }:
 
 let
   lib = (builtins.getFlake "nixpkgs").lib;
@@ -12,14 +12,27 @@ let
   drvKey = drv:
     lib.removePrefix "/nix/store/"
     (builtins.unsafeDiscardStringContext (toString drv.drvPath));
-  appKey = app:
-    let ctx = builtins.getContext app.program;
-    in lib.removePrefix "/nix/store/" (lib.head (lib.attrNames ctx));
 
-  # Get direct drv deps from a derivation path (memoized via let-binding)
+  appKey = app:
+    let
+      ctx = builtins.getContext app.program;
+      keys = lib.attrNames ctx;
+      # Handle case where app.program might not have expected context
+    in if keys == [ ] then
+      ""
+    else
+      lib.removePrefix "/nix/store/" (lib.head keys);
+
+  # Get direct drv deps from a derivation path
+  # Regex handles:
+  #   - Standard nix store paths: "/nix/store/abc123...-name.drv"
+  #   - Paths with special chars in name (except quotes)
+  #   - Both 32-char hashes (standard) and potential future changes
   getDeps = drvPath:
     let
       content = builtins.tryEval (builtins.readFile drvPath);
+      # Match quoted nix store drv paths - hash is 32 lowercase alphanumeric
+      # Name can contain anything except quotes, must end in .drv
       regex = ''"/nix/store/([a-z0-9]{32}-[^"]+\.drv)"'';
       parts =
         if content.success then builtins.split regex content.value else [ ];
@@ -29,13 +42,32 @@ let
       else
         [ ]) parts;
 
-  # BFS-style collection to avoid deep recursion, depth 2 only
+  # BFS-style collection with configurable depth
+  # Uses iterative approach to avoid stack overflow on deep hierarchies
   collectDeps = drvPath:
     let
-      level1 = getDeps drvPath;
-      level2 = lib.concatMap (d: getDeps "/nix/store/${d}") level1;
-      level3 = lib.concatMap (d: getDeps "/nix/store/${d}") level2;
-    in lib.unique (level1 ++ level2 ++ level3);
+      # Iteratively collect deps up to maxDepth levels
+      # Each iteration: get deps of all drvs found in previous level
+      iterate = { depth, seen, frontier }:
+        if depth >= maxDepth || frontier == [ ] then
+          seen
+        else
+          let
+            newDeps = lib.concatMap (d: getDeps "/nix/store/${d}") frontier;
+            # Only process deps we haven't seen yet (avoid cycles, improve perf)
+            unseenDeps = lib.filter (d: !(builtins.elem d seen)) newDeps;
+          in iterate {
+            depth = depth + 1;
+            seen = seen ++ unseenDeps;
+            frontier = unseenDeps;
+          };
+
+      initialDeps = getDeps drvPath;
+    in lib.unique (iterate {
+      depth = 1;
+      seen = initialDeps;
+      frontier = initialDeps;
+    });
 
   # Build job info with deps
   mkJobInfo = category: name: drv:

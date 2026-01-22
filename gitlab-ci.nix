@@ -14,163 +14,101 @@ let
   depsNix = ./gitlab-ci-deps.nix;
 
 in pkgs.writeShellScript "generate-gitlab-ci" ''
-    set -euo pipefail
+      set -euo pipefail
 
-    SYSTEM=$(${nix} eval --raw --impure --expr 'builtins.currentSystem')
-    OUTPUTS_JSON=$(${nix} flake show --json --allow-import-from-derivation 2>/dev/null)
+      SYSTEM=$(${nix} eval --raw --impure --expr 'builtins.currentSystem')
+      OUTPUTS_JSON=$(${nix} flake show --json --allow-import-from-derivation 2>/dev/null)
 
-    mapfile -t PACKAGES < <(echo "$OUTPUTS_JSON" | ${jq} -r ".packages.\"$SYSTEM\" // {} | keys[]")
-    mapfile -t CHECKS < <(echo "$OUTPUTS_JSON" | ${jq} -r ".checks.\"$SYSTEM\" // {} | keys[]")
-    mapfile -t DEVSHELLS < <(echo "$OUTPUTS_JSON" | ${jq} -r ".devShells.\"$SYSTEM\" // {} | keys[]")
-    mapfile -t APPS < <(echo "$OUTPUTS_JSON" | ${jq} -r ".apps.\"$SYSTEM\" // {} | keys[]")
+      total=$(echo "$OUTPUTS_JSON" | ${jq} -r "[.packages.\"$SYSTEM\" // {}, .checks.\"$SYSTEM\" // {}, .devShells.\"$SYSTEM\" // {}, .apps.\"$SYSTEM\" // {}] | map(keys | length) | add")
+      echo "Generating GitLab CI for $total outputs..." >&2
 
-    total=$((''${#PACKAGES[@]} + ''${#CHECKS[@]} + ''${#DEVSHELLS[@]} + ''${#APPS[@]}))
-    echo "Generating GitLab CI for $total outputs..." >&2
+      TMPDIR=$(mktemp -d)
+      trap 'rm -rf "$TMPDIR"' EXIT
 
-    TMPDIR=$(mktemp -d)
-    trap 'rm -rf "$TMPDIR"' EXIT
+      FLAKE_URL="git+file://$(pwd)"
+      MAX_DEPTH="''${GITLAB_CI_MAX_DEPTH:-5}"
 
-    FLAKE_URL="git+file://$(pwd)"
+      # Get all drv keys AND dependencies in one nix eval
+      ${nix} eval --json --impure --expr "import ${depsNix} { flakeUrl = \"$FLAKE_URL\"; system = \"$SYSTEM\"; maxDepth = $MAX_DEPTH; }" > "$TMPDIR/drvkeys.json"
 
-    # Get all drv keys AND dependencies in one nix eval
-    ${nix} eval --json --impure --expr "import ${depsNix} { flakeUrl = \"$FLAKE_URL\"; system = \"$SYSTEM\"; }" > "$TMPDIR/drvkeys.json"
+      # Do ALL the work in a single jq invocation:
+      # 1. Build KEY_TO_JOB map with priority ordering
+      # 2. Match deps for each job
+      # 3. Output the final attrmap format
+      ${jq} -c '
+        # Build key->job map with priority ordering
+        # Priority (lowest to highest): checks, devShells, apps, packages
+        # Within each: non-default first, then default
+        def buildKeyToJob:
+          ((.checks // {}) | to_entries | map(select(.key != "default")) | map({(.value.key): "checks:\(.key)"}) | add // {}) +
+          ((.devShells // {}) | to_entries | map(select(.key != "default")) | map({(.value.key): "devShells:\(.key)"}) | add // {}) +
+          ((.apps // {}) | to_entries | map(select(.key != "default")) | map({(.value.key): "apps:\(.key)"}) | add // {}) +
+          ((.packages // {}) | to_entries | map(select(.key != "default")) | map({(.value.key): "packages:\(.key)"}) | add // {}) +
+          (if (.checks // {}).default then {(.checks.default.key): "checks:default"} else {} end) +
+          (if (.devShells // {}).default then {(.devShells.default.key): "devShells:default"} else {} end) +
+          (if (.apps // {}).default then {(.apps.default.key): "apps:default"} else {} end) +
+          (if (.packages // {}).default then {(.packages.default.key): "packages:default"} else {} end);
 
-    # Build lookup: drvkey -> jobname, drvname -> jobname
-    # Build lookup table: drv key -> job name
-    # Order matters: later entries overwrite earlier for same drv.
-    # Process checks first, then packages (so packages win when same drv).
-    # Process 'default' last so it takes precedence over package aliases.
-    declare -A KEY_TO_JOB=([_dummy_]=1)
+        # Match deps for a job, filtering self-references
+        def matchDeps($keyToJob; $selfName):
+          [.[] | . as $dep | $keyToJob[$dep] // empty | select(. != $selfName)] | unique | sort;
 
-    for name in "''${CHECKS[@]}"; do
-      key=$(${jq} -r ".checks.\"$name\".key // empty" "$TMPDIR/drvkeys.json")
-      [ -n "$key" ] && KEY_TO_JOB["$key"]="checks:$name"
-    done
+        . as $data |
+        buildKeyToJob as $keyToJob |
 
-    for name in "''${PACKAGES[@]}"; do
-      [ "$name" = "default" ] && continue  # Skip default for now
-      key=$(${jq} -r ".packages.\"$name\".key // empty" "$TMPDIR/drvkeys.json")
-      [ -n "$key" ] && KEY_TO_JOB["$key"]="packages:$name"
-    done
+        # Build jobs array
+        [
+          ($data.packages // {} | to_entries[] |
+            .key as $n | .value as $v |
+            { name: "packages:\($n)", key: $v.key, needs: ($v.deps | matchDeps($keyToJob; "packages:\($n)")) }
+          ),
+          ($data.checks // {} | to_entries[] |
+            .key as $n | .value as $v |
+            { name: "checks:\($n)", key: $v.key, needs: ($v.deps | matchDeps($keyToJob; "checks:\($n)")) }
+          ),
+          ($data.devShells // {} | to_entries[] |
+            .key as $n | .value as $v |
+            { name: "devShells:\($n)", key: $v.key, needs: ($v.deps | matchDeps($keyToJob; "devShells:\($n)")) }
+          ),
+          ($data.apps // {} | to_entries[] |
+            .key as $n | .value as $v |
+            ($keyToJob[$v.key] // null) as $appIsPkg |
+            {
+              name: "apps:\($n)",
+              key: $v.key,
+              needs: (
+                ($v.deps | matchDeps($keyToJob; "apps:\($n)")) +
+                (if $appIsPkg and $appIsPkg != "apps:\($n)" then [$appIsPkg] else [] end)
+              ) | unique | sort
+            }
+          )
+        ] |
 
-    # Process 'default' last so it overwrites aliases pointing to same drv
-    if [[ " ''${PACKAGES[*]} " == *" default "* ]]; then
-      key=$(${jq} -r ".packages.\"default\".key // empty" "$TMPDIR/drvkeys.json")
-      [ -n "$key" ] && KEY_TO_JOB["$key"]="packages:default"
-    fi
+        # Convert to attrmap format
+        {
+          attrMap: (map({(.name): .key}) | add // {}),
+          pkgDrvs: (map(select(.name | startswith("packages:") or startswith("checks:")) | {(.key): .name}) | add // {}),
+          deps: (map({(.name): .needs}) | add // {})
+        }
+      ' "$TMPDIR/drvkeys.json" > "$TMPDIR/attrmap.json"
 
-    # Match deps (drv keys) against known jobs
-    match_deps() {
-      local selfname="$1"
-      shift
-      local deps_json="$1"
-      
-      # Parse deps array from JSON, match against known jobs (exact key match only)
-      local deps=()
-      while IFS= read -r depkey; do
-        [ -z "$depkey" ] && continue
-        local job="''${KEY_TO_JOB[$depkey]:-}"
-        # Only use exact key matching - name-based fallback causes false positives
-        # when different derivations have the same name (e.g., a package and its check)
-        if [ -n "$job" ] && [ "$job" != "$selfname" ]; then
-          deps+=("$job")
-        fi
-      done < <(echo "$deps_json" | ${jq} -r '.[]')
-      
-      # Output as JSON array
-      printf '%s\n' "''${deps[@]}" | ${jq} -R -s -c 'split("\n") | map(select(. != "")) | unique | sort'
-    }
+      GITLAB_CONFIG=$(${nix} eval --json "$FLAKE_URL#gitlab" 2>/dev/null || echo '{}')
 
-      # Remove dummy
-      unset "KEY_TO_JOB[_dummy_]"
-
-    # Build jobs array
-    echo "[" > "$TMPDIR/jobs.json"
-    first=true
-
-    for name in "''${PACKAGES[@]}"; do
-      key=$(${jq} -r ".packages.\"$name\".key // empty" "$TMPDIR/drvkeys.json")
-      deps_raw=$(${jq} -c ".packages.\"$name\".deps // []" "$TMPDIR/drvkeys.json")
-      deps=$(match_deps "packages:$name" "$deps_raw")
-      $first || echo "," >> "$TMPDIR/jobs.json"
-      first=false
-      echo "{\"name\":\"packages:$name\",\"key\":\"$key\",\"needs\":$deps}" >> "$TMPDIR/jobs.json"
-    done
-
-    for name in "''${CHECKS[@]}"; do
-      key=$(${jq} -r ".checks.\"$name\".key // empty" "$TMPDIR/drvkeys.json")
-      deps_raw=$(${jq} -c ".checks.\"$name\".deps // []" "$TMPDIR/drvkeys.json")
-      deps=$(match_deps "checks:$name" "$deps_raw")
-      $first || echo "," >> "$TMPDIR/jobs.json"
-      first=false
-      echo "{\"name\":\"checks:$name\",\"key\":\"$key\",\"needs\":$deps}" >> "$TMPDIR/jobs.json"
-    done
-
-    for name in "''${DEVSHELLS[@]}"; do
-      key=$(${jq} -r ".devShells.\"$name\".key // empty" "$TMPDIR/drvkeys.json")
-      deps_raw=$(${jq} -c ".devShells.\"$name\".deps // []" "$TMPDIR/drvkeys.json")
-      deps=$(match_deps "devShells:$name" "$deps_raw")
-      $first || echo "," >> "$TMPDIR/jobs.json"
-      first=false
-      echo "{\"name\":\"devShells:$name\",\"key\":\"$key\",\"needs\":$deps}" >> "$TMPDIR/jobs.json"
-    done
-
-    for name in "''${APPS[@]}"; do
-      key=$(${jq} -r ".apps.\"$name\".key // empty" "$TMPDIR/drvkeys.json")
-      app_is_pkg=""
-      if [ -n "$key" ]; then
-        # For apps, also check if the app itself is a package
-        app_is_pkg="''${KEY_TO_JOB[$key]:-}"
-        if [ -z "$app_is_pkg" ]; then
-          appname="''${key#*-}"
-          app_is_pkg="''${NAME_TO_JOB[$appname]:-}"
-        fi
-      fi
-      deps_raw=$(${jq} -c ".apps.\"$name\".deps // []" "$TMPDIR/drvkeys.json")
-      deps=$(match_deps "apps:$name" "$deps_raw")
-      # Add the app's own package if it matches
-      if [ -n "$app_is_pkg" ]; then
-        deps=$(echo "$deps" | ${jq} -c ". + [\"$app_is_pkg\"] | unique | sort")
-      fi
-      $first || echo "," >> "$TMPDIR/jobs.json"
-      first=false
-      echo "{\"name\":\"apps:$name\",\"key\":\"$key\",\"needs\":$deps}" >> "$TMPDIR/jobs.json"
-    done
-
-    echo "]" >> "$TMPDIR/jobs.json"
-
-    # Convert to attrmap format
-    ${jq} '
-      {
-        attrMap: (map({(.name): .key}) | add // {}),
-        pkgDrvs: (map(select(.name | startswith("packages:") or startswith("checks:")) | {(.key): .name}) | add // {}),
-        deps: (map({(.name): .needs}) | add // {})
-      }
-    ' "$TMPDIR/jobs.json" > "$TMPDIR/attrmap.json"
-
-
-
-    GITLAB_CONFIG=$(${nix} eval --json "$FLAKE_URL#gitlab" 2>/dev/null || echo '{}')
-    ATTRMAP_JSON=$(cat "$TMPDIR/attrmap.json")
-
-    RESULT=$(${nix} build --no-link --print-out-paths --impure --expr "
-      let
-        pkgs = import ${pkgs.path} { system = \"$SYSTEM\"; };
-        gen = import ${generatorNix};
-        config = gen {
+      # Generate the final config using nix eval (pure computation, no build)
+      CONFIG_JSON=$(${nix} eval --json --impure --expr "
+        let
+          pkgs = import ${pkgs.path} { system = \"$SYSTEM\"; };
+          gen = import ${generatorNix};
+        in gen {
           lib = pkgs.lib;
           system = \"$SYSTEM\";
-          attrMapJson = '''$ATTRMAP_JSON''';
+          attrMapJson = builtins.readFile $TMPDIR/attrmap.json;
           gitlabConfigJson = '''$GITLAB_CONFIG''';
-        };
-      in pkgs.runCommand \"gitlab-ci.yml\" {
-        nativeBuildInputs = [ pkgs.yq-go ];
-        passAsFile = [ \"configJson\" ];
-        configJson = builtins.toJSON config;
-      } '''
-        \''${pkgs.yq-go}/bin/yq -P < \"\$configJsonPath\" > config.yml
-        {
-          cat <<'HEADER'
+        }
+      ")
+
+      # Convert to YAML and output with header
+      cat <<'HEADER'
   # =============================================================================
   # GitLab CI Configuration
   # Generated by: nix run .#gitlab-ci
@@ -178,10 +116,5 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
   # =============================================================================
 
   HEADER
-          cat config.yml
-        } > \$out
-      '''
-    ")
-
-    cat "$RESULT"
+      echo "$CONFIG_JSON" | ${pkgs.yq-go}/bin/yq -P
 ''
