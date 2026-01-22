@@ -12,22 +12,20 @@ let
     lib.removePrefix "/nix/store/"
     (builtins.unsafeDiscardStringContext (toString drv.drvPath));
 
-  # Get all input derivation paths from a derivation's build inputs
-  # This looks at buildInputs, nativeBuildInputs, propagatedBuildInputs etc.
+  # Get all input derivation paths by reading the .drv file
+  # Uses builtins.split to find all .drv paths in the file
   getDrvDeps = drv:
     let
-      # Collect all input attributes that might contain derivations
-      inputAttrs = [
-        (drv.buildInputs or [ ])
-        (drv.nativeBuildInputs or [ ])
-        (drv.propagatedBuildInputs or [ ])
-        (drv.propagatedNativeBuildInputs or [ ])
-      ];
-      allInputs = lib.concatLists inputAttrs;
-      # Get context from stringifying all inputs
-      inputStr = toString allInputs;
-      context = builtins.getContext inputStr;
-    in map (p: lib.removePrefix "/nix/store/" p) (lib.attrNames context);
+      drvContent = builtins.readFile drv.drvPath;
+      # Split on .drv paths - captures the hash-name part
+      parts = builtins.split ''"/nix/store/([a-z0-9]+-[^"]+\.drv)"'' drvContent;
+      # Extract matched groups (lists in the result)
+      extractMatches = lib.concatMap (x:
+        if builtins.isList x && builtins.length x > 0 then
+          [ (builtins.head x) ]
+        else
+          [ ]) parts;
+    in extractMatches;
 
   # All package derivations (for dependency lookup)
   pkgDrvs = lib.listToAttrs (lib.concatMap (name:
