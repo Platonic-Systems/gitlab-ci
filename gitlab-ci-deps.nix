@@ -83,6 +83,23 @@ let
       deps = collectDeps "/nix/store/${key}";
     in { inherit key deps; };
 
+  # NixOS/Darwin configurations are top-level (not per-system)
+  # We build .config.system.build.toplevel for each
+  mkConfigInfo = name: cfg:
+    let
+      drv = cfg.config.system.build.toplevel;
+      key = drvKey drv;
+      deps = collectDeps drv.drvPath;
+    in { inherit key deps; };
+
+  # Filter configurations by system (nixos = linux, darwin = darwin)
+  filterConfigsBySystem = configs: expectedSystem:
+    lib.filterAttrs (name: cfg:
+      let
+        cfgSystem =
+          cfg.pkgs.stdenv.hostPlatform.system or cfg.config.nixpkgs.system or null;
+      in cfgSystem == expectedSystem) configs;
+
   packages = lib.mapAttrs (n: drv: mkJobInfo "packages" n drv)
     (flake.packages.${system} or { });
   checks = lib.mapAttrs (n: drv: mkJobInfo "checks" n drv)
@@ -90,4 +107,16 @@ let
   devShells = lib.mapAttrs (n: drv: mkJobInfo "devShells" n drv)
     (flake.devShells.${system} or { });
   apps = lib.mapAttrs (n: app: mkAppInfo n app) (flake.apps.${system} or { });
-in { inherit packages checks devShells apps; }
+
+  # NixOS configurations (filter to current system - typically x86_64-linux or aarch64-linux)
+  nixosConfigurations = lib.mapAttrs mkConfigInfo
+    (filterConfigsBySystem (flake.nixosConfigurations or { }) system);
+
+  # Darwin configurations (filter to current system - typically aarch64-darwin or x86_64-darwin)
+  darwinConfigurations = lib.mapAttrs mkConfigInfo
+    (filterConfigsBySystem (flake.darwinConfigurations or { }) system);
+
+in {
+  inherit packages checks devShells apps nixosConfigurations
+    darwinConfigurations;
+}

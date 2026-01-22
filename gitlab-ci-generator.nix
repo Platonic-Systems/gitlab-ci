@@ -41,17 +41,27 @@ let
         "validate"
       else
         "build";
-      attr = ".#${parsed.category}.${system}.${parsed.name}";
+      # NixOS/Darwin configurations are top-level, not per-system
+      attr = if parsed.category == "nixosConfigurations" || parsed.category
+      == "darwinConfigurations" then
+        ".#${parsed.name}"
+      else
+        ".#${parsed.category}.${system}.${parsed.name}";
       drvKey = attrMap.${jobName};
       needs = findNeeds jobName;
-      # Apps need special handling: some have buildable .program derivations,
-      # others have string paths with context pointing to another derivation.
-      # Try direct build first, fall back to extracting drv from string context.
+      # Different build commands per category:
+      # - apps: try .program first, fall back to string context extraction
+      # - nixosConfigurations/darwinConfigurations: use nixos-rebuild build --flake
+      # - everything else: standard nix build
       script = if parsed.category == "apps" then
         [
           ''
             nix build ${attr}.program --no-link --print-build-logs 2>/dev/null || nix build --no-link --print-build-logs "$(nix eval --raw --impure --expr 'builtins.head (builtins.attrNames (builtins.getContext (builtins.getFlake (toString ./.)).${parsed.category}.${system}.${parsed.name}.program))')"''
         ]
+      else if parsed.category == "nixosConfigurations" then
+        [ "nixos-rebuild build --flake ${attr} -L" ]
+      else if parsed.category == "darwinConfigurations" then
+        [ "darwin-rebuild build --flake ${attr} -L" ]
       else
         [ "nix build ${attr} --no-link --print-build-logs" ];
       baseJob = { inherit stage script; };

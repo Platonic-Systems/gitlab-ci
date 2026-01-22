@@ -29,6 +29,7 @@ let
       # 4. packages (non-default)
       # 5. checks:default, devShells:default, apps:default
       # 6. packages:default (highest priority)
+      # 7. nixosConfigurations, darwinConfigurations (no defaults)
 
       mkCategoryMap = cat: data:
         lib.mapAttrs' (n: v: lib.nameValuePair v.key "${cat}:${n}")
@@ -44,6 +45,10 @@ let
       devShellsMap = mkCategoryMap "devShells" (result.devShells or { });
       appsMap = mkCategoryMap "apps" (result.apps or { });
       packagesMap = mkCategoryMap "packages" (result.packages or { });
+      nixosConfigsMap =
+        mkCategoryMap "nixosConfigurations" (result.nixosConfigurations or { });
+      darwinConfigsMap = mkCategoryMap "darwinConfigurations"
+        (result.darwinConfigurations or { });
 
       checksDefault = mkDefaultMap "checks" (result.checks or { });
       devShellsDefault = mkDefaultMap "devShells" (result.devShells or { });
@@ -52,7 +57,8 @@ let
 
       # Merge in priority order (later wins)
       keyToJob = checksMap // devShellsMap // appsMap // packagesMap
-        // checksDefault // devShellsDefault // appsDefault // packagesDefault;
+        // nixosConfigsMap // darwinConfigsMap // checksDefault
+        // devShellsDefault // appsDefault // packagesDefault;
 
       # Match deps using exact key only
       matchedJobs = lib.filter (j: j != "${category}:${jobName}") (lib.concatMap
@@ -819,6 +825,62 @@ let
     };
   };
 
+  # ---------------------------------------------------------------------------
+  # FIXTURE: nixos-configuration
+  # NixOS configuration that depends on packages
+  # ---------------------------------------------------------------------------
+  fixture-nixos-config = {
+    packages = {
+      myapp = {
+        key = "app00-myapp.drv";
+        deps = [ "sys-base.drv" ];
+      };
+      default = {
+        key = "app00-myapp.drv";
+        deps = [ "sys-base.drv" ];
+      };
+    };
+    checks = { };
+    apps = { };
+    devShells = { };
+    nixosConfigurations = {
+      myserver = {
+        key = "nixos00-myserver.drv";
+        # NixOS config depends on the app package
+        deps = [ "app00-myapp.drv" "sys-base.drv" "sys-nixos.drv" ];
+      };
+    };
+    darwinConfigurations = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: darwin-configuration
+  # Darwin configuration that depends on packages
+  # ---------------------------------------------------------------------------
+  fixture-darwin-config = {
+    packages = {
+      mytool = {
+        key = "tool00-mytool.drv";
+        deps = [ "sys-base.drv" ];
+      };
+      default = {
+        key = "tool00-mytool.drv";
+        deps = [ "sys-base.drv" ];
+      };
+    };
+    checks = { };
+    apps = { };
+    devShells = { };
+    nixosConfigurations = { };
+    darwinConfigurations = {
+      macbook = {
+        key = "darwin00-macbook.drv";
+        # Darwin config depends on the tool package
+        deps = [ "tool00-mytool.drv" "sys-base.drv" "sys-darwin.drv" ];
+      };
+    };
+  };
+
   # Run a local fixture test with expected assertions
   runFixtureTest = { name, fixture, assertions }:
     let
@@ -1398,6 +1460,52 @@ let
         }
       ];
     })
+
+    # --- NixOS configuration tests ---
+    (runFixtureTest {
+      name = "nixos-config";
+      fixture = fixture-nixos-config;
+      assertions = [
+        {
+          name = "nixosConfiguration depends on package";
+          category = "nixosConfigurations";
+          jobName = "myserver";
+          check = matched: builtins.elem "packages:default" matched;
+          expected = "packages:default in needs";
+        }
+        {
+          name = "package does not depend on nixosConfiguration";
+          category = "packages";
+          jobName = "myapp";
+          check = matched:
+            !(lib.any (lib.hasPrefix "nixosConfigurations:") matched);
+          expected = "no nixosConfigurations:* in needs";
+        }
+      ];
+    })
+
+    # --- Darwin configuration tests ---
+    (runFixtureTest {
+      name = "darwin-config";
+      fixture = fixture-darwin-config;
+      assertions = [
+        {
+          name = "darwinConfiguration depends on package";
+          category = "darwinConfigurations";
+          jobName = "macbook";
+          check = matched: builtins.elem "packages:default" matched;
+          expected = "packages:default in needs";
+        }
+        {
+          name = "package does not depend on darwinConfiguration";
+          category = "packages";
+          jobName = "mytool";
+          check = matched:
+            !(lib.any (lib.hasPrefix "darwinConfigurations:") matched);
+          expected = "no darwinConfigurations:* in needs";
+        }
+      ];
+    })
   ];
 
   # ============================================================================
@@ -1705,6 +1813,96 @@ let
         else
           "generator:nested-quotes: FAIL";
     })
+
+    # Test 6: nixosConfigurations generates correct build command
+    (let
+      nixosAttrMap = builtins.toJSON {
+        attrMap = {
+          "nixosConfigurations:myserver" = "abc123-nixos-system.drv";
+        };
+        pkgDrvs = { };
+        deps = { "nixosConfigurations:myserver" = [ ]; };
+      };
+      result = generator {
+        inherit lib;
+        system = "x86_64-linux";
+        attrMapJson = nixosAttrMap;
+        gitlabConfigJson = "{}";
+      };
+    in {
+      name = "generator:nixos-config-build-command";
+      success = result ? "nixosConfigurations:myserver"
+        && builtins.length result."nixosConfigurations:myserver".script == 1
+        && result."nixosConfigurations:myserver".script
+        == [ "nixos-rebuild build --flake .#myserver -L" ];
+      message = if result ? "nixosConfigurations:myserver"
+      && result."nixosConfigurations:myserver".script
+      == [ "nixos-rebuild build --flake .#myserver -L" ] then
+        "generator:nixos-config-build-command: PASS"
+      else
+        "generator:nixos-config-build-command: FAIL - got ${
+          builtins.toJSON
+          (result."nixosConfigurations:myserver".script or "missing")
+        }";
+    })
+
+    # Test 7: darwinConfigurations generates correct build command
+    (let
+      darwinAttrMap = builtins.toJSON {
+        attrMap = {
+          "darwinConfigurations:macbook" = "xyz789-darwin-system.drv";
+        };
+        pkgDrvs = { };
+        deps = { "darwinConfigurations:macbook" = [ ]; };
+      };
+      result = generator {
+        inherit lib;
+        system = "aarch64-darwin";
+        attrMapJson = darwinAttrMap;
+        gitlabConfigJson = "{}";
+      };
+    in {
+      name = "generator:darwin-config-build-command";
+      success = result ? "darwinConfigurations:macbook"
+        && builtins.length result."darwinConfigurations:macbook".script == 1
+        && result."darwinConfigurations:macbook".script
+        == [ "darwin-rebuild build --flake .#macbook -L" ];
+      message = if result ? "darwinConfigurations:macbook"
+      && result."darwinConfigurations:macbook".script
+      == [ "darwin-rebuild build --flake .#macbook -L" ] then
+        "generator:darwin-config-build-command: PASS"
+      else
+        "generator:darwin-config-build-command: FAIL - got ${
+          builtins.toJSON
+          (result."darwinConfigurations:macbook".script or "missing")
+        }";
+    })
+
+    # Test 8: nixosConfigurations has build stage
+    (let
+      nixosAttrMap = builtins.toJSON {
+        attrMap = {
+          "nixosConfigurations:myserver" = "abc123-nixos-system.drv";
+        };
+        pkgDrvs = { };
+        deps = { "nixosConfigurations:myserver" = [ ]; };
+      };
+      result = generator {
+        inherit lib;
+        system = "x86_64-linux";
+        attrMapJson = nixosAttrMap;
+        gitlabConfigJson = "{}";
+      };
+    in {
+      name = "generator:nixos-config-stage";
+      success = result."nixosConfigurations:myserver".stage == "build";
+      message = if result."nixosConfigurations:myserver".stage == "build" then
+        "generator:nixos-config-stage: PASS"
+      else
+        "generator:nixos-config-stage: FAIL - got ${
+          result."nixosConfigurations:myserver".stage or "missing"
+        }";
+    })
   ];
 
   generatorTests = let
@@ -1808,6 +2006,6 @@ in {
       fixture-check-independent fixture-check-depends-on-check
       fixture-app-depends-on-check fixture-devshell-depends-on-check
       fixture-app-depends-on-app fixture-devshell-depends-on-app
-      fixture-all-categories;
+      fixture-all-categories fixture-nixos-config fixture-darwin-config;
   };
 }

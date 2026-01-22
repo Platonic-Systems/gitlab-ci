@@ -19,7 +19,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       SYSTEM=$(${nix} eval --raw --impure --expr 'builtins.currentSystem')
       OUTPUTS_JSON=$(${nix} flake show --json --allow-import-from-derivation 2>/dev/null)
 
-      total=$(echo "$OUTPUTS_JSON" | ${jq} -r "[.packages.\"$SYSTEM\" // {}, .checks.\"$SYSTEM\" // {}, .devShells.\"$SYSTEM\" // {}, .apps.\"$SYSTEM\" // {}] | map(keys | length) | add")
+      total=$(echo "$OUTPUTS_JSON" | ${jq} -r "[.packages.\"$SYSTEM\" // {}, .checks.\"$SYSTEM\" // {}, .devShells.\"$SYSTEM\" // {}, .apps.\"$SYSTEM\" // {}, .nixosConfigurations // {}, .darwinConfigurations // {}] | map(keys | length) | add")
       echo "Generating GitLab CI for $total outputs..." >&2
 
       TMPDIR=$(mktemp -d)
@@ -37,13 +37,15 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       # 3. Output the final attrmap format
       ${jq} -c '
         # Build key->job map with priority ordering
-        # Priority (lowest to highest): checks, devShells, apps, packages
+        # Priority (lowest to highest): checks, devShells, apps, packages, nixosConfigurations, darwinConfigurations
         # Within each: non-default first, then default
         def buildKeyToJob:
           ((.checks // {}) | to_entries | map(select(.key != "default")) | map({(.value.key): "checks:\(.key)"}) | add // {}) +
           ((.devShells // {}) | to_entries | map(select(.key != "default")) | map({(.value.key): "devShells:\(.key)"}) | add // {}) +
           ((.apps // {}) | to_entries | map(select(.key != "default")) | map({(.value.key): "apps:\(.key)"}) | add // {}) +
           ((.packages // {}) | to_entries | map(select(.key != "default")) | map({(.value.key): "packages:\(.key)"}) | add // {}) +
+          ((.nixosConfigurations // {}) | to_entries | map({(.value.key): "nixosConfigurations:\(.key)"}) | add // {}) +
+          ((.darwinConfigurations // {}) | to_entries | map({(.value.key): "darwinConfigurations:\(.key)"}) | add // {}) +
           (if (.checks // {}).default then {(.checks.default.key): "checks:default"} else {} end) +
           (if (.devShells // {}).default then {(.devShells.default.key): "devShells:default"} else {} end) +
           (if (.apps // {}).default then {(.apps.default.key): "apps:default"} else {} end) +
@@ -81,6 +83,14 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
                 (if $appIsPkg and $appIsPkg != "apps:\($n)" then [$appIsPkg] else [] end)
               ) | unique | sort
             }
+          ),
+          ($data.nixosConfigurations // {} | to_entries[] |
+            .key as $n | .value as $v |
+            { name: "nixosConfigurations:\($n)", key: $v.key, needs: ($v.deps | matchDeps($keyToJob; "nixosConfigurations:\($n)")) }
+          ),
+          ($data.darwinConfigurations // {} | to_entries[] |
+            .key as $n | .value as $v |
+            { name: "darwinConfigurations:\($n)", key: $v.key, needs: ($v.deps | matchDeps($keyToJob; "darwinConfigurations:\($n)")) }
           )
         ] |
 
