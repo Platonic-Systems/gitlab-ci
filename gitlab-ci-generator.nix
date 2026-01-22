@@ -64,10 +64,8 @@ let
   mkJob = jobName:
     let
       parsed = parseJobName jobName;
-      stage = if parsed.category == "checks" || parsed.category == "apps" then
-        "test"
-      else
-        "build";
+      stage = if parsed.category == "checks" then "test"
+              else if parsed.category == "apps" then "validate" else "build";
       attr = ".#${parsed.category}.${system}.${parsed.name}";
       drvKey = attrMap.${jobName};
       needs = findNeeds drvKey;
