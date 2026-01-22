@@ -11,7 +11,6 @@ pkgs:
 let
   nix = "${pkgs.nix}/bin/nix";
   jq = "${pkgs.jq}/bin/jq";
-  yq = "${pkgs.yq-go}/bin/yq";
 
   generatorNix = ./gitlab-ci-generator.nix;
 
@@ -38,9 +37,12 @@ let
       local name
       for name in "$@"; do
         local attr=".#$category.$SYSTEM.$name"
+        echo "showing drv for $attr..."
         ${nix} derivation show "$attr" > "$TMPDIR/drv.json" 2>/dev/null || continue
         local key
+        echo "getting key drv for $attr $TMPDIR/drv.json ..."
         key=$(${jq} -r '(if .derivations then .derivations else . end) | keys[0] | gsub("/nix/store/"; "") // empty' < "$TMPDIR/drv.json" 2>/dev/null || true)
+        echo "got $key for $attr"
         if [ -n "$key" ]; then
           [ "$FIRST" = true ] && FIRST=false || echo ","
           printf '  "%s:%s": "%s"' "$category" "$name" "$key"
@@ -53,6 +55,7 @@ let
       local name
       for name in "$@"; do
         local attr=".#apps.$SYSTEM.$name"
+        echo "showing drv for $attr..."
         # Try direct derivation show first, fall back to extracting from string context
         if ${nix} derivation show "$attr.program" > "$TMPDIR/drv.json" 2>/dev/null; then
           : # success
@@ -63,7 +66,9 @@ let
           ${nix} derivation show "$drv" > "$TMPDIR/drv.json" 2>/dev/null || continue
         fi
         local key
+        echo "getting key drv for $attr $TMPDIR/drv.json ..."
         key=$(${jq} -r '(if .derivations then .derivations else . end) | keys[0] | gsub("/nix/store/"; "") // empty' < "$TMPDIR/drv.json" 2>/dev/null || true)
+        echo "got $key for $attr"
         if [ -n "$key" ]; then
           [ "$FIRST" = true ] && FIRST=false || echo ","
           printf '  "apps:%s": "%s"' "$name" "$key"
