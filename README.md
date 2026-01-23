@@ -1,3 +1,5 @@
+![Gitlab-ci.yml](gitlab-ci.nix.png)
+
 # Automatic Flake GitLab CI
 
 Generates `.gitlab-ci.yml` from your flake outputs with automatic dependency tracking.
