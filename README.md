@@ -1,4 +1,6 @@
-![Gitlab-ci.yml](gitlab-ci.nix.png)
+<div align="center">
+  <img src="gitlab-ci.nix.png" width="400">
+</div>
 
 # Automatic Flake GitLab CI
 
