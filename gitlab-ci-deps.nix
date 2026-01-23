@@ -116,7 +116,14 @@ let
   darwinConfigurations = lib.mapAttrs mkConfigInfo
     (filterConfigsBySystem (flake.darwinConfigurations or { }) system);
 
+  # Templates are not derivations - just record their names
+  # The job will instantiate the template and run flake check
+  templates = lib.mapAttrs (name: tmpl: {
+    key = "template-${name}"; # Synthetic key for templates (no drv)
+    deps = [ ]; # Templates have no derivation dependencies
+  }) (flake.templates or { });
+
 in {
   inherit packages checks devShells apps nixosConfigurations
-    darwinConfigurations;
+    darwinConfigurations templates;
 }

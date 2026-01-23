@@ -1903,6 +1903,83 @@ let
           result."nixosConfigurations:myserver".stage or "missing"
         }";
     })
+
+    # Test 9: templates generate correct check command
+    (let
+      templatesAttrMap = builtins.toJSON {
+        attrMap = { "templates:minimal" = "template-minimal"; };
+        pkgDrvs = { };
+        deps = { "templates:minimal" = [ ]; };
+      };
+      result = generator {
+        inherit lib;
+        system = "x86_64-linux";
+        attrMapJson = templatesAttrMap;
+        gitlabConfigJson = "{}";
+      };
+    in {
+      name = "generator:templates-check-command";
+      success = result ? "templates:minimal"
+        && builtins.length result."templates:minimal".script == 1
+        && result."templates:minimal".script
+        == [ ''test -d "$(nix eval --raw .#templates.minimal.path)"'' ];
+      message = if result ? "templates:minimal"
+      && result."templates:minimal".script
+      == [ ''test -d "$(nix eval --raw .#templates.minimal.path)"'' ] then
+        "generator:templates-check-command: PASS"
+      else
+        "generator:templates-check-command: FAIL - got ${
+          builtins.toJSON (result."templates:minimal".script or "missing")
+        }";
+    })
+
+    # Test 10: templates have validate stage
+    (let
+      templatesAttrMap = builtins.toJSON {
+        attrMap = { "templates:minimal" = "template-minimal"; };
+        pkgDrvs = { };
+        deps = { "templates:minimal" = [ ]; };
+      };
+      result = generator {
+        inherit lib;
+        system = "x86_64-linux";
+        attrMapJson = templatesAttrMap;
+        gitlabConfigJson = "{}";
+      };
+    in {
+      name = "generator:templates-stage";
+      success = result."templates:minimal".stage == "validate";
+      message = if result."templates:minimal".stage == "validate" then
+        "generator:templates-stage: PASS"
+      else
+        "generator:templates-stage: FAIL - got ${
+          result."templates:minimal".stage or "missing"
+        }";
+    })
+
+    # Test 11: templates have empty needs
+    (let
+      templatesAttrMap = builtins.toJSON {
+        attrMap = { "templates:minimal" = "template-minimal"; };
+        pkgDrvs = { };
+        deps = { "templates:minimal" = [ ]; };
+      };
+      result = generator {
+        inherit lib;
+        system = "x86_64-linux";
+        attrMapJson = templatesAttrMap;
+        gitlabConfigJson = "{}";
+      };
+    in {
+      name = "generator:templates-needs-empty";
+      success = result."templates:minimal".needs == [ ];
+      message = if result."templates:minimal".needs == [ ] then
+        "generator:templates-needs-empty: PASS"
+      else
+        "generator:templates-needs-empty: FAIL - got ${
+          builtins.toJSON result."templates:minimal".needs
+        }";
+    })
   ];
 
   generatorTests = let

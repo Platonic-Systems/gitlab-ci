@@ -9,6 +9,14 @@
         type = "app";
         program = toString (import ./gitlab-ci.nix pkgs);
       };
+
+      templates = {
+        default = {
+          path = ./templates/default;
+          description = "A flake with automatic GitLab CI generation";
+        };
+      };
+
       gitlab = {
         stages = [ "build" "test" "validate" "deploy" ];
         deploy = {

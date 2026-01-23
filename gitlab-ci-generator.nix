@@ -39,6 +39,8 @@ let
         "test"
       else if parsed.category == "apps" then
         "validate"
+      else if parsed.category == "templates" then
+        "validate"
       else
         "build";
       # NixOS/Darwin configurations are top-level, not per-system
@@ -48,10 +50,11 @@ let
       else
         ".#${parsed.category}.${system}.${parsed.name}";
       drvKey = attrMap.${jobName};
-      needs = findNeeds jobName;
+      needs = if parsed.category == "templates" then [ ] else findNeeds jobName;
       # Different build commands per category:
       # - apps: try .program first, fall back to string context extraction
       # - nixosConfigurations/darwinConfigurations: use nixos-rebuild build --flake
+      # - templates: just check the template path exists
       # - everything else: standard nix build
       script = if parsed.category == "apps" then
         [
@@ -62,6 +65,8 @@ let
         [ "nixos-rebuild build --flake ${attr} -L" ]
       else if parsed.category == "darwinConfigurations" then
         [ "darwin-rebuild build --flake ${attr} -L" ]
+      else if parsed.category == "templates" then
+        [ ''test -d "$(nix eval --raw .#templates.${parsed.name}.path)"'' ]
       else
         [ "nix build ${attr} --no-link --print-build-logs" ];
       baseJob = { inherit stage script; };

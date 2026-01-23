@@ -37,7 +37,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       # 3. Output the final attrmap format
       ${jq} -c '
         # Build key->job map with priority ordering
-        # Priority (lowest to highest): checks, devShells, apps, packages, nixosConfigurations, darwinConfigurations
+        # Priority (lowest to highest): checks, devShells, apps, packages, nixosConfigurations, darwinConfigurations, templates
         # Within each: non-default first, then default
         def buildKeyToJob:
           ((.checks // {}) | to_entries | map(select(.key != "default")) | map({(.value.key): "checks:\(.key)"}) | add // {}) +
@@ -46,10 +46,12 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
           ((.packages // {}) | to_entries | map(select(.key != "default")) | map({(.value.key): "packages:\(.key)"}) | add // {}) +
           ((.nixosConfigurations // {}) | to_entries | map({(.value.key): "nixosConfigurations:\(.key)"}) | add // {}) +
           ((.darwinConfigurations // {}) | to_entries | map({(.value.key): "darwinConfigurations:\(.key)"}) | add // {}) +
+          ((.templates // {}) | to_entries | map(select(.key != "default")) | map({(.value.key): "templates:\(.key)"}) | add // {}) +
           (if (.checks // {}).default then {(.checks.default.key): "checks:default"} else {} end) +
           (if (.devShells // {}).default then {(.devShells.default.key): "devShells:default"} else {} end) +
           (if (.apps // {}).default then {(.apps.default.key): "apps:default"} else {} end) +
-          (if (.packages // {}).default then {(.packages.default.key): "packages:default"} else {} end);
+          (if (.packages // {}).default then {(.packages.default.key): "packages:default"} else {} end) +
+          (if (.templates // {}).default then {(.templates.default.key): "templates:default"} else {} end);
 
         # Match deps for a job, filtering self-references
         def matchDeps($keyToJob; $selfName):
@@ -91,6 +93,10 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
           ($data.darwinConfigurations // {} | to_entries[] |
             .key as $n | .value as $v |
             { name: "darwinConfigurations:\($n)", key: $v.key, needs: ($v.deps | matchDeps($keyToJob; "darwinConfigurations:\($n)")) }
+          ),
+          ($data.templates // {} | to_entries[] |
+            .key as $n | .value as $v |
+            { name: "templates:\($n)", key: $v.key, needs: [] }
           )
         ] |
 

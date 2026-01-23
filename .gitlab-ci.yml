@@ -35,5 +35,10 @@ stages:
   - test
   - validate
   - deploy
+templates:default:
+  needs: []
+  script:
+    - test -d "$(nix eval --raw .#templates.default.path)"
+  stage: validate
 variables:
   NIX_CONFIG: experimental-features = nix-command flakes
