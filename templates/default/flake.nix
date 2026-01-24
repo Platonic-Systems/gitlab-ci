@@ -4,7 +4,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     gitlab-ci = {
-      url = "git+ssh://git@gitlab.platonic.systems/platonic/gitlab-ci.nix";
+      url = "gitlab:platonic/gitlab-ci.nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };

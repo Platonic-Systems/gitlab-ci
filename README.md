@@ -8,7 +8,7 @@ Add the following flake input:
 
 ```nix
 gitlab-ci = {
-  url = "git+ssh://git@gitlab.platonic.systems/platonic/gitlab-ci.nix";
+  url = "gitlab:platonic/gitlab-ci.nix";
   inputs.nixpkgs.follows = "nixpkgs";
 };
 ```
