@@ -1,3 +1,7 @@
+<div align="center">
+  <img src="gitlab-ci.nix.png" width="400">
+</div>
+
 # Automatic Flake GitLab CI
 
 Generates `.gitlab-ci.yml` from your flake outputs with automatic dependency tracking.
