@@ -31,9 +31,9 @@
       # Inherit the gitlab-ci app to enable: nix run .#gitlab-ci > .gitlab-ci.yml
       apps.${system} = { inherit (gitlab-ci.apps.${system}) gitlab-ci; };
 
-      # Optional: customize your CI config
-      # gitlab = {
-      #   stages = [ "build" "test" "validate" "deploy" ];
+      # Optional: customize your CI config (overlay style)
+      # gitlab = prev: prev // {
+      #   stages = prev.stages ++ [ "deploy" ];
       #   deploy = {
       #     stage = "deploy";
       #     script = [ "nix run .#deploy -L" ];

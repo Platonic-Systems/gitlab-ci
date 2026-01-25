@@ -881,6 +881,103 @@ let
     };
   };
 
+  # ---------------------------------------------------------------------------
+  # FIXTURE: only-templates
+  # Flake with ONLY templates, no packages/checks/apps/devShells
+  # Edge case: should still generate valid CI config
+  # ---------------------------------------------------------------------------
+  fixture-only-templates = {
+    packages = { };
+    checks = { };
+    apps = { };
+    devShells = { };
+    templates = {
+      minimal = {
+        key = "template-minimal";
+        deps = [ ];
+      };
+      full = {
+        key = "template-full";
+        deps = [ ];
+      };
+    };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: only-devshells
+  # Flake with ONLY devShells, no packages/checks/apps
+  # Edge case: devShells with no package deps
+  # ---------------------------------------------------------------------------
+  fixture-only-devshells = {
+    packages = { };
+    checks = { };
+    apps = { };
+    devShells = {
+      default = {
+        key = "ds000-default.drv";
+        deps = [ "sys-bash.drv" ];
+      };
+      ci = {
+        key = "ds001-ci.drv";
+        deps = [ "sys-bash.drv" ];
+      };
+    };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: only-apps
+  # Flake with ONLY apps, no packages/checks/devShells
+  # Edge case: apps that don't share derivations with packages
+  # ---------------------------------------------------------------------------
+  fixture-only-apps = {
+    packages = { };
+    checks = { };
+    apps = {
+      hello = {
+        key = "app000-hello.drv";
+        deps = [ "sys-bash.drv" ];
+      };
+      default = {
+        key = "app000-hello.drv";
+        deps = [ "sys-bash.drv" ];
+      };
+    };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: empty-flake
+  # Completely empty flake - no outputs at all
+  # Edge case: should not crash, should produce minimal valid CI
+  # ---------------------------------------------------------------------------
+  fixture-empty = {
+    packages = { };
+    checks = { };
+    apps = { };
+    devShells = { };
+  };
+
+  # ---------------------------------------------------------------------------
+  # FIXTURE: apps-default-differs
+  # apps.default points to different derivation than apps.myapp
+  # Edge case: both should get separate jobs
+  # ---------------------------------------------------------------------------
+  fixture-apps-default-differs = {
+    packages = { };
+    checks = { };
+    apps = {
+      myapp = {
+        key = "app000-myapp.drv";
+        deps = [ "sys-rust.drv" ];
+      };
+      default = {
+        key = "app001-other.drv";  # Different drv!
+        deps = [ "sys-go.drv" ];
+      };
+    };
+    devShells = { };
+  };
+
   # Run a local fixture test with expected assertions
   runFixtureTest = { name, fixture, assertions }:
     let
@@ -1506,6 +1603,105 @@ let
         }
       ];
     })
+
+    # --- Empty/Edge flake tests ---
+    (runFixtureTest {
+      name = "only-templates";
+      fixture = fixture-only-templates;
+      assertions = [
+        {
+          name = "templates have no needs (empty deps)";
+          category = "templates";
+          jobName = "minimal";
+          check = matched: matched == [ ];
+          expected = "empty needs list";
+        }
+        {
+          name = "full template also has no needs";
+          category = "templates";
+          jobName = "full";
+          check = matched: matched == [ ];
+          expected = "empty needs list";
+        }
+      ];
+    })
+
+    (runFixtureTest {
+      name = "only-devshells";
+      fixture = fixture-only-devshells;
+      assertions = [
+        {
+          name = "devShell has no package deps (none exist)";
+          category = "devShells";
+          jobName = "default";
+          check = matched: !(lib.any (lib.hasPrefix "packages:") matched);
+          expected = "no packages:* in needs";
+        }
+        {
+          name = "ci devShell has no package deps";
+          category = "devShells";
+          jobName = "ci";
+          check = matched: !(lib.any (lib.hasPrefix "packages:") matched);
+          expected = "no packages:* in needs";
+        }
+      ];
+    })
+
+    (runFixtureTest {
+      name = "only-apps";
+      fixture = fixture-only-apps;
+      assertions = [
+        {
+          name = "app has no package deps (none exist)";
+          category = "apps";
+          jobName = "hello";
+          check = matched: !(lib.any (lib.hasPrefix "packages:") matched);
+          expected = "no packages:* in needs";
+        }
+        {
+          name = "apps:default also has no package deps";
+          category = "apps";
+          jobName = "default";
+          check = matched: !(lib.any (lib.hasPrefix "packages:") matched);
+          expected = "no packages:* in needs";
+        }
+      ];
+    })
+
+    (runFixtureTest {
+      name = "empty-flake";
+      fixture = fixture-empty;
+      assertions = [{
+        # This is a degenerate case - no jobs to test
+        # We just verify matchDeps doesn't crash on empty fixture
+        name = "empty fixture doesn't crash matchDeps";
+        category = "packages";
+        jobName = "nonexistent";
+        check = matched: matched == [ ];  # No matches for nonexistent job
+        expected = "empty needs list (no jobs exist)";
+      }];
+    })
+
+    (runFixtureTest {
+      name = "apps-default-differs";
+      fixture = fixture-apps-default-differs;
+      assertions = [
+        {
+          name = "apps:myapp has no deps on apps:default (different drvs)";
+          category = "apps";
+          jobName = "myapp";
+          check = matched: !(builtins.elem "apps:default" matched);
+          expected = "apps:default NOT in needs";
+        }
+        {
+          name = "apps:default has no deps on apps:myapp (different drvs)";
+          category = "apps";
+          jobName = "default";
+          check = matched: !(builtins.elem "apps:myapp" matched);
+          expected = "apps:myapp NOT in needs";
+        }
+      ];
+    })
   ];
 
   # ============================================================================
@@ -1694,13 +1890,13 @@ let
   };
 
   generatorTestsList = [
-    # Test 1: Empty gitlabConfigJson produces valid output
+    # Test 1: null gitlabConfig produces valid output
     (let
       result = generator {
         inherit lib;
         system = "x86_64-linux";
         attrMapJson = minimalAttrMap;
-        gitlabConfigJson = "{}";
+        gitlabConfig = null;
       };
     in {
       name = "generator:empty-gitlab-config";
@@ -1711,14 +1907,15 @@ let
         "generator:empty-gitlab-config: FAIL - missing expected keys";
     })
 
-    # Test 2: Custom stages override default
+    # Test 2: Custom stages via overlay
     (let
       result = generator {
         inherit lib;
         system = "x86_64-linux";
         attrMapJson = minimalAttrMap;
-        gitlabConfigJson =
-          builtins.toJSON { stages = [ "build" "test" "validate" "deploy" ]; };
+        gitlabConfig = prev: prev // {
+          stages = [ "build" "test" "validate" "deploy" ];
+        };
       };
     in {
       name = "generator:custom-stages";
@@ -1731,13 +1928,13 @@ let
         }";
     })
 
-    # Test 3: Custom jobs are added
+    # Test 3: Custom jobs are added via overlay
     (let
       result = generator {
         inherit lib;
         system = "x86_64-linux";
         attrMapJson = minimalAttrMap;
-        gitlabConfigJson = builtins.toJSON {
+        gitlabConfig = prev: prev // {
           deploy-staging = {
             stage = "deploy";
             script = [ "nix run .#staging" ];
@@ -1755,13 +1952,13 @@ let
         "generator:custom-jobs: FAIL - deploy-staging not found or wrong";
     })
 
-    # Test 4: Complex gitlab config with rules (like forme uses)
+    # Test 4: Complex gitlab config with rules via overlay
     (let
       result = generator {
         inherit lib;
         system = "x86_64-linux";
         attrMapJson = minimalAttrMap;
-        gitlabConfigJson = builtins.toJSON {
+        gitlabConfig = prev: prev // {
           stages = [ "build" "test" "validate" "deploy" ];
           deploy-staging = {
             stage = "deploy";
@@ -1792,13 +1989,13 @@ let
         }";
     })
 
-    # Test 5: Nested quotes in JSON are preserved
+    # Test 5: Nested quotes in config are preserved via overlay
     (let
       result = generator {
         inherit lib;
         system = "x86_64-linux";
         attrMapJson = minimalAttrMap;
-        gitlabConfigJson = builtins.toJSON {
+        gitlabConfig = prev: prev // {
           my-job = {
             script = [ ''echo "hello \"world\""'' "test with 'quotes'" ];
           };
@@ -1827,7 +2024,7 @@ let
         inherit lib;
         system = "x86_64-linux";
         attrMapJson = nixosAttrMap;
-        gitlabConfigJson = "{}";
+        gitlabConfig = null;
       };
     in {
       name = "generator:nixos-config-build-command";
@@ -1859,7 +2056,7 @@ let
         inherit lib;
         system = "aarch64-darwin";
         attrMapJson = darwinAttrMap;
-        gitlabConfigJson = "{}";
+        gitlabConfig = null;
       };
     in {
       name = "generator:darwin-config-build-command";
@@ -1891,7 +2088,7 @@ let
         inherit lib;
         system = "x86_64-linux";
         attrMapJson = nixosAttrMap;
-        gitlabConfigJson = "{}";
+        gitlabConfig = null;
       };
     in {
       name = "generator:nixos-config-stage";
@@ -1915,7 +2112,7 @@ let
         inherit lib;
         system = "x86_64-linux";
         attrMapJson = templatesAttrMap;
-        gitlabConfigJson = "{}";
+        gitlabConfig = null;
       };
     in {
       name = "generator:templates-check-command";
@@ -1944,7 +2141,7 @@ let
         inherit lib;
         system = "x86_64-linux";
         attrMapJson = templatesAttrMap;
-        gitlabConfigJson = "{}";
+        gitlabConfig = null;
       };
     in {
       name = "generator:templates-stage";
@@ -1968,7 +2165,7 @@ let
         inherit lib;
         system = "x86_64-linux";
         attrMapJson = templatesAttrMap;
-        gitlabConfigJson = "{}";
+        gitlabConfig = null;
       };
     in {
       name = "generator:templates-needs-empty";
@@ -1979,6 +2176,79 @@ let
         "generator:templates-needs-empty: FAIL - got ${
           builtins.toJSON result."templates:minimal".needs
         }";
+    })
+
+    # Test 12: overlay modifies generated job's needs
+    (let
+      result = generator {
+        inherit lib;
+        system = "x86_64-linux";
+        attrMapJson = minimalAttrMap;
+        gitlabConfig = prev: prev // {
+          "packages:hello" = prev."packages:hello" // {
+            needs = prev."packages:hello".needs ++ [ "custom-job" ];
+          };
+        };
+      };
+    in {
+      name = "generator:overlay-modify-needs";
+      success = builtins.elem "custom-job" result."packages:hello".needs;
+      message = if builtins.elem "custom-job" result."packages:hello".needs then
+        "generator:overlay-modify-needs: PASS"
+      else
+        "generator:overlay-modify-needs: FAIL - got ${builtins.toJSON result."packages:hello".needs}";
+    })
+
+    # Test 13: overlay extends variables
+    (let
+      result = generator {
+        inherit lib;
+        system = "x86_64-linux";
+        attrMapJson = minimalAttrMap;
+        gitlabConfig = prev: prev // {
+          variables = prev.variables // { CUSTOM = "value"; };
+        };
+      };
+    in {
+      name = "generator:overlay-extend-variables";
+      success = result.variables ? CUSTOM && result.variables ? NIX_CONFIG;
+      message = if result.variables ? CUSTOM && result.variables ? NIX_CONFIG then
+        "generator:overlay-extend-variables: PASS"
+      else
+        "generator:overlay-extend-variables: FAIL";
+    })
+
+    # Test 14: overlay receives all generated jobs
+    (let
+      multiAttrMap = builtins.toJSON {
+        attrMap = {
+          "packages:hello" = "abc123-hello.drv";
+          "checks:test" = "def456-test.drv";
+        };
+        pkgDrvs = { };
+        deps = {
+          "packages:hello" = [ ];
+          "checks:test" = [ "abc123-hello.drv" ];
+        };
+      };
+      result = generator {
+        inherit lib;
+        system = "x86_64-linux";
+        attrMapJson = multiAttrMap;
+        gitlabConfig = prev:
+          assert prev ? "packages:hello";
+          assert prev ? "checks:test";
+          assert prev ? "flake:show";
+          assert prev ? "flake:check";
+          prev;
+      };
+    in {
+      name = "generator:overlay-receives-all";
+      success = result ? "packages:hello" && result ? "checks:test";
+      message = if result ? "packages:hello" && result ? "checks:test" then
+        "generator:overlay-receives-all: PASS"
+      else
+        "generator:overlay-receives-all: FAIL";
     })
   ];
 
@@ -2083,6 +2353,8 @@ in {
       fixture-check-independent fixture-check-depends-on-check
       fixture-app-depends-on-check fixture-devshell-depends-on-check
       fixture-app-depends-on-app fixture-devshell-depends-on-app
-      fixture-all-categories fixture-nixos-config fixture-darwin-config;
+      fixture-all-categories fixture-nixos-config fixture-darwin-config
+      fixture-only-templates fixture-only-devshells fixture-only-apps
+      fixture-empty fixture-apps-default-differs;
   };
 }

@@ -53,39 +53,40 @@ Additionally, these jobs are always included:
 
 ## Custom GitLab Configuration
 
-You can extend the generated config by adding a `gitlab` output to your flake. This lets you add custom jobs, stages, or override any generated configuration.
+Customize the generated config by adding a `gitlab` output to your flake. This is an **overlay function** that receives the fully generated config and returns your modified version:
 
 ```nix
 {
   outputs = inputs: {
     # ... your packages, checks, apps, etc.
 
-    gitlab = {
-      # Add custom stages (merges with defaults: build, test, validate)
-      stages = [
-        "build"
-        "test"
-        "validate"
-        "deploy"
-      ];
+    # Overlay function: prev is the generated config
+    gitlab = prev: prev // {
+      # Add a deploy stage
+      stages = prev.stages ++ [ "deploy" ];
 
-      # Add custom jobs
+      # Add a custom deploy job
       deploy = {
         stage = "deploy";
         script = [ "nix run .#deploy -L" ];
-        rules = [
-          { "if" = "$CI_COMMIT_BRANCH == \"master\""; }
-        ];
+        rules = [{ "if" = "$CI_COMMIT_BRANCH == \"master\""; }];
+      };
+
+      # Modify a generated job's needs
+      "checks:integration" = prev."checks:integration" // {
+        needs = prev."checks:integration".needs ++ [ "deploy" ];
       };
 
       # Override variables
-      variables = {
-        NIX_CONFIG = "experimental-features = nix-command flakes";
+      variables = prev.variables // {
         CUSTOM_VAR = "value";
       };
+
+      # Remove a job entirely
+      "flake:check" = null;
     };
   };
 }
 ```
 
-The merge order is: defaults -> generated jobs -> custom `gitlab` config. Your custom config takes precedence, so you can override any generated settings.
+The overlay gives you complete control - modify generated jobs, add new ones, change stages, remove jobs. You get the full generated config as `prev` and return whatever you want.

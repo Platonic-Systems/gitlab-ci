@@ -17,8 +17,8 @@
         };
       };
 
-      gitlab = {
-        stages = [ "build" "test" "validate" "deploy" ];
+      gitlab = prev: prev // {
+        stages = prev.stages ++ [ "deploy" ];
         deploy = {
           stage = "deploy";
           script = [ "echo deployed" ];

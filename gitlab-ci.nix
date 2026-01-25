@@ -108,19 +108,18 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
         }
       ' "$TMPDIR/drvkeys.json" > "$TMPDIR/attrmap.json"
 
-      # Write gitlab config to file to avoid quoting issues with embedded quotes
-      ${nix} eval --json "$FLAKE_URL#gitlab" 2>/dev/null > "$TMPDIR/gitlab.json" || echo '{}' > "$TMPDIR/gitlab.json"
-
       # Generate the final config using nix eval (pure computation, no build)
+      # gitlabConfig is passed directly (not as JSON) to support overlay functions
       CONFIG_JSON=$(${nix} eval --json --impure --expr "
         let
           pkgs = import ${pkgs.path} { system = \"$SYSTEM\"; };
+          flake = builtins.getFlake \"$FLAKE_URL\";
           gen = import ${generatorNix};
         in gen {
           lib = pkgs.lib;
           system = \"$SYSTEM\";
           attrMapJson = builtins.readFile $TMPDIR/attrmap.json;
-          gitlabConfigJson = builtins.readFile $TMPDIR/gitlab.json;
+          gitlabConfig = flake.gitlab or null;
         }
       ")
 

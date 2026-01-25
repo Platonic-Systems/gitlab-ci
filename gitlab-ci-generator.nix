@@ -3,7 +3,11 @@
 # Pure Nix function that generates GitLab CI config as an attribute set.
 # The result is serialized to JSON, then converted to YAML by the caller.
 #
-{ lib, system, attrMapJson, gitlabConfigJson ? "{}" }:
+# gitlabConfig is an overlay function:
+#   - null: use defaults only
+#   - function: receives generated config, returns final config
+#
+{ lib, system, attrMapJson, gitlabConfig ? null }:
 
 let
   # attrMapJson contains: { attrMap, pkgDrvs, deps }
@@ -78,9 +82,6 @@ let
   # All jobs as an attrset
   jobs = lib.listToAttrs (map mkJob (builtins.attrNames attrMap));
 
-  # Custom gitlab config from flake's `gitlab` output
-  gitlabConfig = builtins.fromJSON gitlabConfigJson;
-
   # Default config
   defaultConfig = {
     stages = [ "build" "test" "validate" ];
@@ -104,5 +105,14 @@ let
     };
   };
 
-  # Merge order: defaults, then jobs, then custom gitlab config (custom wins)
-in defaultConfig // jobs // gitlabConfig
+  # Generated config before user customization
+  generatedConfig = defaultConfig // jobs;
+
+  # Apply gitlabConfig overlay:
+  # - null: no customization
+  # - function: receives generated config, returns final config
+in
+  if gitlabConfig == null then
+    generatedConfig
+  else
+    gitlabConfig generatedConfig
