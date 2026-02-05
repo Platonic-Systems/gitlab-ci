@@ -97,7 +97,7 @@ let
       stage = "validate";
       script = [
         "set -xeo pipefail"
-        "nix run .#gitlab-ci > .gitlab-ci.yml.new"
+        "nix run .#gitlab-ci | tee .gitlab-ci.yml.new"
         "echo \"wrote .gitlab-ci.yml.new\""
         "diff -u .gitlab-ci.yml .gitlab-ci.yml.new || (echo 'ERROR: .gitlab-ci.yml is out of date. Run: nix run .#gitlab-ci > .gitlab-ci.yml' && exit 1)"
       ];
