@@ -14,7 +14,7 @@ let
   depsNix = ./gitlab-ci-deps.nix;
 
 in pkgs.writeShellScript "generate-gitlab-ci" ''
-      set -euo pipefail
+      set -xeuo pipefail
 
       SYSTEM=$(${nix} eval --raw --impure --expr 'builtins.currentSystem')
       OUTPUTS_JSON=$(${nix} flake show --json --allow-import-from-derivation 2>/dev/null)
