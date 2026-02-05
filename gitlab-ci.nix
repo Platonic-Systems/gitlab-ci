@@ -17,7 +17,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       set -xeuo pipefail
 
       SYSTEM=$(${nix} eval --raw --impure --expr 'builtins.currentSystem')
-      OUTPUTS_JSON=$(${nix} flake show --json --allow-import-from-derivation 2>/dev/null)
+      OUTPUTS_JSON=$(${nix} flake show --json --allow-import-from-derivation)
 
       total=$(echo "$OUTPUTS_JSON" | ${jq} -r "[.packages.\"$SYSTEM\" // {}, .checks.\"$SYSTEM\" // {}, .devShells.\"$SYSTEM\" // {}, .apps.\"$SYSTEM\" // {}, .nixosConfigurations // {}, .darwinConfigurations // {}] | map(keys | length) | add")
       echo "Generating GitLab CI for $total outputs..." >&2
