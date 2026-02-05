@@ -41,8 +41,6 @@ let
       parsed = parseJobName jobName;
       stage = if parsed.category == "checks" then
         "test"
-      else if parsed.category == "apps" then
-        "validate"
       else if parsed.category == "templates" then
         "validate"
       else
@@ -98,6 +96,7 @@ let
     "gitlab-ci:check" = {
       stage = "validate";
       script = [
+        "set -x"
         "nix run .#gitlab-ci > .gitlab-ci.yml.new"
         "diff -u .gitlab-ci.yml .gitlab-ci.yml.new || (echo 'ERROR: .gitlab-ci.yml is out of date. Run: nix run .#gitlab-ci > .gitlab-ci.yml' && exit 1)"
       ];
