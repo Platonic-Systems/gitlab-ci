@@ -2250,6 +2250,39 @@ let
       else
         "generator:overlay-receives-all: FAIL";
     })
+
+    # Test 15: attrset gitlabConfig merges on top of generated config
+    (let
+      result = generator {
+        inherit lib;
+        system = "x86_64-linux";
+        attrMapJson = minimalAttrMap;
+        gitlabConfig = {
+          stages = [ "build" "test" "validate" "deploy" ];
+          deploy-prod = {
+            stage = "deploy";
+            script = [ "nix run .#prod -L" ];
+          };
+          deploy-staging = {
+            stage = "deploy";
+            script = [ "nix run .#staging -L" ];
+          };
+        };
+      };
+    in {
+      name = "generator:attrset-gitlab-config";
+      success = result ? deploy-prod && result ? deploy-staging
+        && result ? "packages:hello" && result ? "flake:show"
+        && result.stages == [ "build" "test" "validate" "deploy" ]
+        && result.deploy-prod.stage == "deploy";
+      message = if result ? deploy-prod && result ? deploy-staging
+        && result ? "packages:hello" && result ? "flake:show"
+        && result.stages == [ "build" "test" "validate" "deploy" ]
+        && result.deploy-prod.stage == "deploy" then
+        "generator:attrset-gitlab-config: PASS"
+      else
+        "generator:attrset-gitlab-config: FAIL - got ${builtins.toJSON (builtins.attrNames result)}";
+    })
   ];
 
   generatorTests = let

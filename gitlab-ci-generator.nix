@@ -3,9 +3,10 @@
 # Pure Nix function that generates GitLab CI config as an attribute set.
 # The result is serialized to JSON, then converted to YAML by the caller.
 #
-# gitlabConfig is an overlay function:
+# gitlabConfig customization:
 #   - null: use defaults only
 #   - function: receives generated config, returns final config
+#   - attrset: merged on top of generated config
 #
 { lib, system, attrMapJson, gitlabConfig ? null }:
 
@@ -111,8 +112,11 @@ let
   # Apply gitlabConfig overlay:
   # - null: no customization
   # - function: receives generated config, returns final config
+  # - attrset: merged on top of generated config
 in
   if gitlabConfig == null then
     generatedConfig
-  else
+  else if builtins.isFunction gitlabConfig then
     gitlabConfig generatedConfig
+  else
+    generatedConfig // gitlabConfig
