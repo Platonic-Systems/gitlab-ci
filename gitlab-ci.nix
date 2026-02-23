@@ -24,7 +24,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       trap 'rm -rf "$TMPDIR"' EXIT
 
       FLAKE_URL="git+file://$(pwd)"
-      MAX_DEPTH="''${GITLAB_CI_MAX_DEPTH:-5}"
+      MAX_DEPTH="''${GITLAB_CI_MAX_DEPTH:-50}"
 
       # Get all drv keys AND dependencies in one nix eval
       ${nix} eval --json --impure --expr "import ${depsNix} { flakeUrl = \"$FLAKE_URL\"; system = \"$SYSTEM\"; maxDepth = $MAX_DEPTH; }" > "$TMPDIR/drvkeys.json"
