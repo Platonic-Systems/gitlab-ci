@@ -3,7 +3,7 @@
 # Pure Nix function to compute drv keys and transitive dependencies.
 # Called by the shell script with flakeUrl and system as arguments.
 #
-{ flakeUrl, system, maxDepth ? 5 }:
+{ flakeUrl, system, maxDepth ? 50 }:
 
 let
   lib = (builtins.getFlake "nixpkgs").lib;

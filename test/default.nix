@@ -406,10 +406,11 @@ let
 
   # ---------------------------------------------------------------------------
   # FIXTURE: depth-boundary
-  # Tests the depth=5 BFS limit (default maxDepth)
+  # Tests the BFS depth limit behavior (simulating maxDepth=5)
   # Simulates: A -> B -> C -> D -> E -> F -> G
   # At depth 5: F is found (depths 1-5: B,C,D,E,F)
   # At depth 6: G is NOT found (beyond limit)
+  # Note: default maxDepth is 50, this fixture tests a constrained scenario
   # ---------------------------------------------------------------------------
   fixture-depth-boundary = {
     packages = {
