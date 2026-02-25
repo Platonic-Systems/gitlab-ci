@@ -26,8 +26,8 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
 
       FLAKE_URL="git+file://$(pwd)"
 
-      # Get drv keys for all outputs (skipDeps=true: deps computed via nix-store below)
-      ${nix} eval --json --impure --expr "import ${depsNix} { flakeUrl = \"$FLAKE_URL\"; system = \"$SYSTEM\"; skipDeps = true; }" > "$TMPDIR/drvkeys.json"
+      # Get drv keys for all outputs (deps computed via nix-store below)
+      ${nix} eval --json --impure --expr "import ${depsNix} { flakeUrl = \"$FLAKE_URL\"; system = \"$SYSTEM\"; }" > "$TMPDIR/drvkeys.json"
 
       # Compute transitive deps using nix-store -qR (instant SQLite lookup, no depth limit)
       echo "Computing dependencies..." >&2
