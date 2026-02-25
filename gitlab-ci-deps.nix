@@ -1,9 +1,13 @@
 # gitlab-ci-deps.nix
 #
-# Pure Nix function to compute drv keys and transitive dependencies.
+# Pure Nix function to compute drv keys and (optionally) transitive dependencies.
 # Called by the shell script with flakeUrl and system as arguments.
 #
-{ flakeUrl, system, maxDepth ? 50 }:
+# When skipDeps is true (production), only keys are returned and the shell script
+# computes deps via nix-store -qR (fast SQLite lookup, no depth limit).
+# When skipDeps is false (testing), BFS is used with configurable maxDepth.
+#
+{ flakeUrl, system, maxDepth ? 50, skipDeps ? false }:
 
 let
   lib = (builtins.getFlake "nixpkgs").lib;
@@ -69,19 +73,19 @@ let
       frontier = initialDeps;
     });
 
+  # Resolve deps: use BFS when skipDeps is false, empty list when true
+  resolveDeps = drvPath: if skipDeps then [ ] else collectDeps drvPath;
+
   # Build job info with deps
   mkJobInfo = category: name: drv:
-    let
-      key = drvKey drv;
-      deps = collectDeps drv.drvPath;
-    in { inherit key deps; };
+    let key = drvKey drv;
+    in { inherit key; deps = resolveDeps drv.drvPath; };
 
   mkAppInfo = name: app:
     let
       key = appKey app;
       # Apps have a .drv key, compute deps from that drv
-      deps = collectDeps "/nix/store/${key}";
-    in { inherit key deps; };
+    in { inherit key; deps = resolveDeps "/nix/store/${key}"; };
 
   # NixOS/Darwin configurations are top-level (not per-system)
   # We build .config.system.build.toplevel for each
@@ -89,8 +93,7 @@ let
     let
       drv = cfg.config.system.build.toplevel;
       key = drvKey drv;
-      deps = collectDeps drv.drvPath;
-    in { inherit key deps; };
+    in { inherit key; deps = resolveDeps drv.drvPath; };
 
   # Filter configurations by system (nixos = linux, darwin = darwin)
   filterConfigsBySystem = configs: expectedSystem:

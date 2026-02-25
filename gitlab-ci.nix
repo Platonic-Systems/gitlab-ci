@@ -1,7 +1,7 @@
 # gitlab-ci.nix
 #
 # Returns a shell script that generates .gitlab-ci.yml.
-# Uses nix flake show to discover outputs, computes deps via drv file reading.
+# Uses nix flake show to discover outputs, computes deps via nix-store -qR.
 #
 # Usage: nix run .#gitlab-ci > .gitlab-ci.yml
 #
@@ -9,6 +9,7 @@ pkgs:
 
 let
   nix = "${pkgs.nix}/bin/nix";
+  nixStore = "${pkgs.nix}/bin/nix-store";
   jq = "${pkgs.jq}/bin/jq";
   generatorNix = ./gitlab-ci-generator.nix;
   depsNix = ./gitlab-ci-deps.nix;
@@ -24,10 +25,33 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       trap 'rm -rf "$TMPDIR"' EXIT
 
       FLAKE_URL="git+file://$(pwd)"
-      MAX_DEPTH="''${GITLAB_CI_MAX_DEPTH:-50}"
 
-      # Get all drv keys AND dependencies in one nix eval
-      ${nix} eval --json --impure --expr "import ${depsNix} { flakeUrl = \"$FLAKE_URL\"; system = \"$SYSTEM\"; maxDepth = $MAX_DEPTH; }" > "$TMPDIR/drvkeys.json"
+      # Get drv keys for all outputs (skipDeps=true: deps computed via nix-store below)
+      ${nix} eval --json --impure --expr "import ${depsNix} { flakeUrl = \"$FLAKE_URL\"; system = \"$SYSTEM\"; skipDeps = true; }" > "$TMPDIR/drvkeys.json"
+
+      # Compute transitive deps using nix-store -qR (instant SQLite lookup, no depth limit)
+      echo "Computing dependencies..." >&2
+      ${jq} -r '
+        [.packages, .checks, .devShells, .apps, .nixosConfigurations, .darwinConfigurations
+         | values?[]?.key // empty]
+        | unique | map(select(. != "" and (startswith("template-") | not))) | .[]
+      ' "$TMPDIR/drvkeys.json" | while IFS= read -r key; do
+        ${nixStore} -qR "/nix/store/$key" 2>/dev/null |
+          ${jq} -Rn --arg k "$key" \
+            '[inputs | select(endswith(".drv")) | ltrimstr("/nix/store/")] | {($k): .}'
+      done | ${jq} -s 'add // {}' > "$TMPDIR/store_deps.json"
+
+      # Inject nix-store deps into drvkeys.json so the jq pipeline can read them as .deps
+      ${jq} --slurpfile sd "$TMPDIR/store_deps.json" '
+        def inject_deps: with_entries(.value.deps = ($sd[0][.value.key] // []));
+        .packages //= {} | .packages |= inject_deps |
+        .checks //= {} | .checks |= inject_deps |
+        .devShells //= {} | .devShells |= inject_deps |
+        .apps //= {} | .apps |= inject_deps |
+        .nixosConfigurations //= {} | .nixosConfigurations |= inject_deps |
+        .darwinConfigurations //= {} | .darwinConfigurations |= inject_deps
+      ' "$TMPDIR/drvkeys.json" > "$TMPDIR/drvkeys_full.json"
+      mv "$TMPDIR/drvkeys_full.json" "$TMPDIR/drvkeys.json"
 
       # Do ALL the work in a single jq invocation:
       # 1. Build KEY_TO_JOB map with priority ordering
