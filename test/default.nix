@@ -101,9 +101,10 @@ let
     in map (item: lib.removePrefix "/nix/store/" item.key) closure;
 
   # Evaluate a fixture flake and inject transitive deps (full pipeline test)
+  # Uses path: URL scheme so fixtures don't need to be git repos.
   testFlake = fixturePath:
     let
-      flakeUrl = "git+file://${toString fixturePath}";
+      flakeUrl = "path:${toString fixturePath}";
       rawResult = computeDeps {
         inherit flakeUrl;
         system = "x86_64-linux";

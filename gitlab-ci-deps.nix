@@ -6,11 +6,10 @@
 # Transitive dependency computation is handled by the shell script via
 # nix-store -qR (fast SQLite lookup against the local Nix store DB).
 #
-{ flakeUrl, system }:
+{ flakeUrl ? null, flake ? builtins.getFlake flakeUrl, system }:
 
 let
   lib = (builtins.getFlake "nixpkgs").lib;
-  flake = builtins.getFlake flakeUrl;
 
   drvKey = drv:
     lib.removePrefix "/nix/store/"
@@ -25,10 +24,6 @@ let
     else
       lib.removePrefix "/nix/store/" (lib.head keys);
 
-  mkJobInfo = _: _: drv: { key = drvKey drv; };
-
-  mkAppInfo = _: app: { key = appKey app; };
-
   mkConfigInfo = _: cfg: { key = drvKey cfg.config.system.build.toplevel; };
 
   # Filter configurations by system (nixos = linux, darwin = darwin)
@@ -39,13 +34,14 @@ let
           cfg.pkgs.stdenv.hostPlatform.system or cfg.config.nixpkgs.system or null;
       in cfgSystem == expectedSystem) configs;
 
-  packages = lib.mapAttrs (n: drv: mkJobInfo "packages" n drv)
+  packages = lib.mapAttrs (_: drv: { key = drvKey drv; })
     (flake.packages.${system} or { });
-  checks = lib.mapAttrs (n: drv: mkJobInfo "checks" n drv)
+  checks = lib.mapAttrs (_: drv: { key = drvKey drv; })
     (flake.checks.${system} or { });
-  devShells = lib.mapAttrs (n: drv: mkJobInfo "devShells" n drv)
+  devShells = lib.mapAttrs (_: drv: { key = drvKey drv; })
     (flake.devShells.${system} or { });
-  apps = lib.mapAttrs (n: app: mkAppInfo n app) (flake.apps.${system} or { });
+  apps = lib.mapAttrs (_: app: { key = appKey app; })
+    (flake.apps.${system} or { });
 
   nixosConfigurations = lib.mapAttrs mkConfigInfo
     (filterConfigsBySystem (flake.nixosConfigurations or { }) system);
