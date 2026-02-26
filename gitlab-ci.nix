@@ -15,6 +15,7 @@ let
   depsNix = ./gitlab-ci-deps.nix;
 
 in pkgs.writeShellScript "generate-gitlab-ci" ''
+      set -eo pipefail
       SYSTEM=$(${nix} eval --raw --impure --expr 'builtins.currentSystem')
       OUTPUTS_JSON=$(${nix} flake show --json --allow-import-from-derivation)
 
@@ -35,11 +36,19 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
         [.packages, .checks, .devShells, .apps, .nixosConfigurations, .darwinConfigurations
          | values?[]?.key // empty]
         | unique | map(select(. != "" and (startswith("template-") | not))) | .[]
-      ' "$TMPDIR/drvkeys.json" | while IFS= read -r key; do
-        ${nixStore} -qR "/nix/store/$key" 2>/dev/null |
-          ${jq} -Rn --arg k "$key" \
-            '[inputs | select(endswith(".drv")) | ltrimstr("/nix/store/")] | {($k): .}'
-      done | ${jq} -s 'add // {}' > "$TMPDIR/store_deps.json"
+      ' "$TMPDIR/drvkeys.json" > "$TMPDIR/keys.txt"
+      : > "$TMPDIR/store_deps_parts.ndjson"
+      while IFS= read -r key; do
+        if ! ${nixStore} -qR "/nix/store/$key" > "$TMPDIR/deps_cur.txt" 2>&1; then
+          echo "ERROR: nix-store -qR failed for /nix/store/$key" >&2
+          cat "$TMPDIR/deps_cur.txt" >&2
+          exit 1
+        fi
+        ${jq} -Rn --arg k "$key" \
+          '[inputs | select(endswith(".drv")) | ltrimstr("/nix/store/")] | {($k): .}' \
+          < "$TMPDIR/deps_cur.txt" >> "$TMPDIR/store_deps_parts.ndjson"
+      done < "$TMPDIR/keys.txt"
+      ${jq} -s 'add // {}' "$TMPDIR/store_deps_parts.ndjson" > "$TMPDIR/store_deps.json"
 
       # Inject nix-store deps into drvkeys.json so the jq pipeline can read them as .deps
       ${jq} --slurpfile sd "$TMPDIR/store_deps.json" '

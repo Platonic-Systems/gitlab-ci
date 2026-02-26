@@ -102,13 +102,19 @@ let
 
   # Evaluate a fixture flake and inject transitive deps (full pipeline test)
   # Uses path: URL scheme so fixtures don't need to be git repos.
+  # deepSeq forces all .drv files to be written to the store before
+  # computeTransitiveDeps tries to readFile them — without this, Nix's
+  # lazy evaluation can interleave flake evaluations and .drv reads
+  # across fixtures, hitting store paths that don't exist yet.
   testFlake = fixturePath:
     let
       flakeUrl = "path:${toString fixturePath}";
-      rawResult = computeDeps {
-        inherit flakeUrl;
-        system = "x86_64-linux";
-      };
+      rawResult = let
+        r = computeDeps {
+          inherit flakeUrl;
+          system = "x86_64-linux";
+        };
+      in builtins.deepSeq r r;
       injectDeps = data:
         lib.mapAttrs (_: info:
           info // {
@@ -2033,9 +2039,27 @@ let
 
   fixturesDir = ./fixtures;
 
+  # Structural invariant: packages must NEVER depend on checks.
+  # A package that needs a check is always a bug — the dependency should
+  # flow the other direction (checks depend on packages, not vice versa).
+  mkPackagesDontNeedChecks = result:
+    lib.concatMap (pkgName:
+      [{
+        name = "INVARIANT: packages:${pkgName} never needs any check";
+        category = "packages";
+        jobName = pkgName;
+        check = matched: !(lib.any (lib.hasPrefix "checks:") matched);
+        expected = "no checks:* in needs";
+      }]
+    ) (builtins.attrNames (result.packages or { }));
+
   runIntegrationTest = { name, fixturePath, assertions }:
     let
       result = testFlake fixturePath;
+
+      # Auto-generate invariant assertions for this fixture
+      invariantAssertions = mkPackagesDontNeedChecks result;
+      allAssertions = assertions ++ invariantAssertions;
 
       testResults = map (a:
         let
@@ -2049,12 +2073,12 @@ let
           assertionName = a.name;
           inherit pass matched;
           expected = a.expected or "see check function";
-        }) assertions;
+        }) allAssertions;
       failures = builtins.filter (r: !r.pass) testResults;
     in {
       success = failures == [ ];
       message = if failures == [ ] then
-        "${name}: PASS (${toString (builtins.length assertions)} assertions)"
+        "${name}: PASS (${toString (builtins.length allAssertions)} assertions)"
       else
         ''
           ${name}: FAIL
@@ -2186,6 +2210,101 @@ let
           jobName = "test-hello";
           check = matched: !(lib.any (lib.hasPrefix "packages:") matched);
           expected = "no packages:* in needs";
+        }
+      ];
+    })
+
+    (runIntegrationTest {
+      name = "integration:app-with-deps";
+      fixturePath = fixturesDir + /app-with-deps;
+      assertions = [
+        {
+          name = "app:myapp depends on packages:myutil (string interpolation dep)";
+          category = "apps";
+          jobName = "myapp";
+          check = matched: builtins.elem "packages:myutil" matched;
+          expected = "packages:myutil in needs";
+        }
+        {
+          name = "myapp package depends on myutil package";
+          category = "packages";
+          jobName = "myapp";
+          check = matched: builtins.elem "packages:myutil" matched;
+          expected = "packages:myutil in needs";
+        }
+        {
+          name = "check depends on myutil (via buildInputs)";
+          category = "checks";
+          jobName = "test-myutil";
+          check = matched: builtins.elem "packages:myutil" matched;
+          expected = "packages:myutil in needs";
+        }
+      ];
+    })
+
+    (runIntegrationTest {
+      name = "integration:package-alias";
+      fixturePath = fixturesDir + /package-alias;
+      assertions = [
+        {
+          name = "check depends on packages:default (not packages:mylib)";
+          category = "checks";
+          jobName = "test-mylib";
+          check = matched:
+            builtins.elem "packages:default" matched
+            && !(builtins.elem "packages:mylib" matched);
+          expected = "packages:default in needs, packages:mylib NOT in needs";
+        }
+      ];
+    })
+
+    (runIntegrationTest {
+      name = "integration:shared-drv-name";
+      fixturePath = fixturesDir + /shared-drv-name;
+      assertions = [
+        {
+          name = "packages:myapp does NOT depend on checks:myapp (same name, different hash)";
+          category = "packages";
+          jobName = "myapp";
+          check = matched: !(builtins.elem "checks:myapp" matched);
+          expected = "checks:myapp NOT in needs";
+        }
+        {
+          name = "checks:myapp does NOT depend on packages:myapp (independent drvs)";
+          category = "checks";
+          jobName = "myapp";
+          check = matched:
+            !(builtins.elem "packages:myapp" matched)
+            && !(builtins.elem "packages:default" matched);
+          expected = "no package deps in needs";
+        }
+      ];
+    })
+
+    (runIntegrationTest {
+      name = "integration:with-templates";
+      fixturePath = fixturesDir + /with-templates;
+      assertions = [
+        {
+          name = "templates:minimal has no deps";
+          category = "templates";
+          jobName = "minimal";
+          check = matched: matched == [ ];
+          expected = "empty needs list";
+        }
+        {
+          name = "templates:default has no deps";
+          category = "templates";
+          jobName = "default";
+          check = matched: matched == [ ];
+          expected = "empty needs list";
+        }
+        {
+          name = "package has no template deps";
+          category = "packages";
+          jobName = "hello";
+          check = matched: !(lib.any (lib.hasPrefix "templates:") matched);
+          expected = "no templates:* in needs";
         }
       ];
     })
