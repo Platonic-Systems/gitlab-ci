@@ -100,21 +100,36 @@ let
       };
     in map (item: lib.removePrefix "/nix/store/" item.key) closure;
 
-  # Evaluate a fixture flake and inject transitive deps (full pipeline test)
-  # Uses path: URL scheme so fixtures don't need to be git repos.
-  # deepSeq forces all .drv files to be written to the store before
-  # computeTransitiveDeps tries to readFile them — without this, Nix's
-  # lazy evaluation can interleave flake evaluations and .drv reads
-  # across fixtures, hitting store paths that don't exist yet.
-  testFlake = fixturePath:
+  # Evaluate ALL fixture flakes at once and force their .drv files to exist
+  # before any computeTransitiveDeps call tries to readFile them.
+  #
+  # Nix lazy evaluation can interleave .drv creation (via builtins.getFlake +
+  # .drvPath access) with .drv reading (via builtins.readFile in
+  # computeTransitiveDeps) ACROSS fixtures, hitting store paths that don't
+  # exist yet. The fix: evaluate ALL fixtures in a single deepSeq barrier,
+  # then make all dep computation depend on that barrier.
+  allFixtureResults = let
+    evalFixture = name:
+      computeDeps {
+        flakeUrl = "path:${toString (fixturesDir + "/${name}")}";
+        system = "x86_64-linux";
+      };
+    results = {
+      chain = evalFixture "chain";
+      check-chain = evalFixture "check-chain";
+      minimal = evalFixture "minimal";
+      shared-name = evalFixture "shared-name";
+      with-templates = evalFixture "with-templates";
+      app-with-deps = evalFixture "app-with-deps";
+      package-alias = evalFixture "package-alias";
+      shared-drv-name = evalFixture "shared-drv-name";
+    };
+  in builtins.deepSeq results results;
+
+  # Build a testFlake result from a pre-evaluated fixture
+  testFlake = fixtureName:
     let
-      flakeUrl = "path:${toString fixturePath}";
-      rawResult = let
-        r = computeDeps {
-          inherit flakeUrl;
-          system = "x86_64-linux";
-        };
-      in builtins.deepSeq r r;
+      rawResult = allFixtureResults.${fixtureName};
       injectDeps = data:
         lib.mapAttrs (_: info:
           info // {
@@ -2053,9 +2068,9 @@ let
       }]
     ) (builtins.attrNames (result.packages or { }));
 
-  runIntegrationTest = { name, fixturePath, assertions }:
+  runIntegrationTest = { name, fixtureName, assertions }:
     let
-      result = testFlake fixturePath;
+      result = testFlake fixtureName;
 
       # Auto-generate invariant assertions for this fixture
       invariantAssertions = mkPackagesDontNeedChecks result;
@@ -2091,7 +2106,7 @@ let
   integrationTests = [
     (runIntegrationTest {
       name = "integration:chain";
-      fixturePath = fixturesDir + /chain;
+      fixtureName = "chain";
       assertions = [
         {
           name = "pkgA depends on pkgB";
@@ -2135,7 +2150,7 @@ let
 
     (runIntegrationTest {
       name = "integration:check-chain";
-      fixturePath = fixturesDir + /check-chain;
+      fixtureName = "check-chain";
       assertions = [
         {
           name = "integration check depends on gen-test-data check";
@@ -2163,7 +2178,7 @@ let
 
     (runIntegrationTest {
       name = "integration:shared-name";
-      fixturePath = fixturesDir + /shared-name;
+      fixtureName = "shared-name";
       assertions = [
         {
           name =
@@ -2195,7 +2210,7 @@ let
 
     (runIntegrationTest {
       name = "integration:minimal";
-      fixturePath = fixturesDir + /minimal;
+      fixtureName = "minimal";
       assertions = [
         {
           name = "package has no check deps";
@@ -2216,7 +2231,7 @@ let
 
     (runIntegrationTest {
       name = "integration:app-with-deps";
-      fixturePath = fixturesDir + /app-with-deps;
+      fixtureName = "app-with-deps";
       assertions = [
         {
           name = "app:myapp depends on packages:myutil (string interpolation dep)";
@@ -2244,7 +2259,7 @@ let
 
     (runIntegrationTest {
       name = "integration:package-alias";
-      fixturePath = fixturesDir + /package-alias;
+      fixtureName = "package-alias";
       assertions = [
         {
           name = "check depends on packages:default (not packages:mylib)";
@@ -2260,7 +2275,7 @@ let
 
     (runIntegrationTest {
       name = "integration:shared-drv-name";
-      fixturePath = fixturesDir + /shared-drv-name;
+      fixtureName = "shared-drv-name";
       assertions = [
         {
           name = "packages:myapp does NOT depend on checks:myapp (same name, different hash)";
@@ -2283,7 +2298,7 @@ let
 
     (runIntegrationTest {
       name = "integration:with-templates";
-      fixturePath = fixturesDir + /with-templates;
+      fixtureName = "with-templates";
       assertions = [
         {
           name = "templates:minimal has no deps";

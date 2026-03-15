@@ -33,9 +33,10 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       # Compute transitive deps using nix-store -qR (instant SQLite lookup, no depth limit)
       echo "Computing dependencies..." >&2
       ${jq} -r '
-        [.packages, .checks, .devShells, .apps, .nixosConfigurations, .darwinConfigurations
-         | values?[]?.key // empty]
-        | unique | map(select(. != "" and (startswith("template-") | not))) | .[]
+        [(.packages // {}), (.checks // {}), (.devShells // {}), (.apps // {}),
+         (.nixosConfigurations // {}), (.darwinConfigurations // {})
+         | to_entries[].value.key]
+        | unique | map(select(length > 0 and (startswith("template-") | not))) | .[]
       ' "$TMPDIR/drvkeys.json" > "$TMPDIR/keys.txt"
       : > "$TMPDIR/store_deps_parts.ndjson"
       while IFS= read -r key; do
