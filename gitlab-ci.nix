@@ -10,6 +10,7 @@ pkgs:
 let
   nix = "${pkgs.nix}/bin/nix";
   jq = "${pkgs.jq}/bin/jq";
+  realpath = "${pkgs.coreutils}/bin/realpath";
   generatorNix = ./gitlab-ci-generator.nix;
   depsNix = ./gitlab-ci-deps.nix;
 
@@ -25,7 +26,7 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
       TMPDIR=$(mktemp -d)
       trap 'rm -rf "$TMPDIR"' EXIT
 
-      FLAKE_URL="git+file://$(pwd)"
+      FLAKE_URL="git+file://$(${realpath} .)"
       MAX_DEPTH="''${GITLAB_CI_MAX_DEPTH:-5}"
 
       # Get all drv keys AND dependencies in one nix eval
