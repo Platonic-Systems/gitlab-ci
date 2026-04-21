@@ -2032,17 +2032,36 @@ let
     })
   ];
 
+  scriptTestsList = [
+    # Test that the generated script uses realpath for FLAKE_URL
+    (let
+      scriptSource = builtins.readFile ../gitlab-ci.nix;
+    in {
+      name = "script:uses-realpath";
+      success = lib.hasInfix "realpath" scriptSource;
+      message = if lib.hasInfix "realpath" scriptSource then
+        "script:uses-realpath: PASS"
+      else
+        "script:uses-realpath: FAIL - gitlab-ci.nix does not contain realpath";
+    })
+  ];
+
+
   generatorTests = let
-    failures = builtins.filter (t: !t.success) generatorTestsList;
-    passes = builtins.filter (t: t.success) generatorTestsList;
+    allTests = generatorTestsList ++ scriptTestsList;
+    failures = builtins.filter (t: !t.success) allTests;
+    passes = builtins.filter (t: t.success) allTests;
   in {
     passed = builtins.length passes;
     failed = builtins.length failures;
-    total = builtins.length generatorTestsList;
-    results = generatorTestsList;
-    summary = lib.concatStringsSep "\n" (map (t: t.message) generatorTestsList)
-      + "\n\n" + "Results: ${toString (builtins.length passes)}/${
-        toString (builtins.length generatorTestsList)
+    total = builtins.length allTests;
+    results = allTests;
+    summary = lib.concatStringsSep "
+" (map (t: t.message) allTests)
+      + "
+
+" + "Results: ${toString (builtins.length passes)}/${
+        toString (builtins.length allTests)
       } passed";
   };
 
@@ -2372,7 +2391,7 @@ in {
       === Integration Tests ===
     '' + lib.concatStringsSep "\n" (map (r: r.message) integrationTests)
       + "\n\n" + ''
-        === Generator Tests ===
+        === Generator and Script Tests ===
       '' + lib.concatStringsSep "\n" (map (r: r.message) generatorTests.results)
       + "\n\n" + "Total: ${toString (builtins.length passes)}/${
         toString (builtins.length allTests)

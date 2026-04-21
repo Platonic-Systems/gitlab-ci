@@ -24,11 +24,12 @@ let
     else
       lib.removePrefix "/nix/store/" (lib.head keys);
 
+  # Dep computation moved to shell script via nix-store -qR
   mkConfigInfo = _: cfg: { key = drvKey cfg.config.system.build.toplevel; };
 
   # Filter configurations by system (nixos = linux, darwin = darwin)
   filterConfigsBySystem = configs: expectedSystem:
-    lib.filterAttrs (name: cfg:
+    lib.filterAttrs (_: cfg:
       let
         cfgSystem =
           cfg.pkgs.stdenv.hostPlatform.system or cfg.config.nixpkgs.system or null;
@@ -49,7 +50,8 @@ let
   darwinConfigurations = lib.mapAttrs mkConfigInfo
     (filterConfigsBySystem (flake.darwinConfigurations or { }) system);
 
-  templates = lib.mapAttrs (name: tmpl: {
+  # Templates are not derivations — synthetic key (no drv)
+  templates = lib.mapAttrs (name: _tmpl: {
     key = "template-${name}";
   }) (flake.templates or { });
 

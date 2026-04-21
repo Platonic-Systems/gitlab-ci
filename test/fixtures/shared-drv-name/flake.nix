@@ -6,7 +6,7 @@
 {
   description = "Shared drv name test fixture";
 
-  outputs = { self, ... }:
+  outputs = { ... }:
     let
       system = "x86_64-linux";
       pkgs = import <nixpkgs> { inherit system; };

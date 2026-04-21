@@ -9,6 +9,11 @@ apps:gitlab-ci:
   script:
     - nix build .#apps.x86_64-linux.gitlab-ci.program --no-link --print-build-logs 2>/dev/null || nix build --no-link --print-build-logs "$(nix eval --raw --impure --expr 'builtins.head (builtins.attrNames (builtins.getContext (builtins.getFlake (toString ./.)).apps.x86_64-linux.gitlab-ci.program))')"
   stage: build
+checks:deadnix:
+  needs: []
+  script:
+    - nix build .#checks.x86_64-linux.deadnix --no-link --print-build-logs
+  stage: test
 deploy:
   rules:
     - if: $CI_COMMIT_BRANCH == "master"

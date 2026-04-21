@@ -11,21 +11,27 @@ let
   nix = "${pkgs.nix}/bin/nix";
   nixStore = "${pkgs.nix}/bin/nix-store";
   jq = "${pkgs.jq}/bin/jq";
+  realpath = "${pkgs.coreutils}/bin/realpath";
   generatorNix = ./gitlab-ci-generator.nix;
   depsNix = ./gitlab-ci-deps.nix;
 
-in pkgs.writeShellScript "generate-gitlab-ci" ''
-      set -eo pipefail
+in pkgs.writeShellApplication {
+  name = "generate-gitlab-ci";
+  text = ''
+      set -euo pipefail
+
       SYSTEM=$(${nix} eval --raw --impure --expr 'builtins.currentSystem')
-      OUTPUTS_JSON=$(${nix} flake show --json --allow-import-from-derivation)
+      TMPDIR=$(mktemp -d)
+      trap 'rm -rf "$TMPDIR"' EXIT
+      OUTPUTS_JSON=$(${nix} flake show --json --allow-import-from-derivation 2>"$TMPDIR/flake-show.stderr") || {
+        cat "$TMPDIR/flake-show.stderr" >&2
+        exit 1
+      }
 
       total=$(echo "$OUTPUTS_JSON" | ${jq} -r "[.packages.\"$SYSTEM\" // {}, .checks.\"$SYSTEM\" // {}, .devShells.\"$SYSTEM\" // {}, .apps.\"$SYSTEM\" // {}, .nixosConfigurations // {}, .darwinConfigurations // {}] | map(keys | length) | add")
       echo "Generating GitLab CI for $total outputs..." >&2
 
-      TMPDIR=$(mktemp -d)
-      trap 'rm -rf "$TMPDIR"' EXIT
-
-      FLAKE_URL="git+file://$(pwd)"
+      FLAKE_URL="git+file://$(${realpath} .)"
 
       # Get drv keys for all outputs (deps computed via nix-store below)
       ${nix} eval --json --impure --expr "import ${depsNix} { flakeUrl = \"$FLAKE_URL\"; system = \"$SYSTEM\"; }" > "$TMPDIR/drvkeys.json"
@@ -165,4 +171,5 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
 
   HEADER
       echo "$CONFIG_JSON" | ${pkgs.yq-go}/bin/yq -P
-''
+  '';
+}
