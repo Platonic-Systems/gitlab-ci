@@ -11,7 +11,8 @@
     in {
       apps.${system}.gitlab-ci = {
         type = "app";
-        program = toString (import ./gitlab-ci.nix pkgs);
+        program = "${import ./gitlab-ci.nix pkgs}/bin/generate-gitlab-ci";
+        meta.description = "Generate GitLab CI configuration from Nix flake outputs";
       };
 
       checks.${system}.deadnix = pkgs.runCommand "check-deadnix" {

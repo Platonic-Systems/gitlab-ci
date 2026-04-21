@@ -14,17 +14,21 @@ let
   generatorNix = ./gitlab-ci-generator.nix;
   depsNix = ./gitlab-ci-deps.nix;
 
-in pkgs.writeShellScript "generate-gitlab-ci" ''
+in pkgs.writeShellApplication {
+  name = "generate-gitlab-ci";
+  text = ''
       set -euo pipefail
 
       SYSTEM=$(${nix} eval --raw --impure --expr 'builtins.currentSystem')
-      OUTPUTS_JSON=$(${nix} flake show --json --allow-import-from-derivation 2>/dev/null)
+      TMPDIR=$(mktemp -d)
+      trap 'rm -rf "$TMPDIR"' EXIT
+      OUTPUTS_JSON=$(${nix} flake show --json --allow-import-from-derivation 2>"$TMPDIR/flake-show.stderr") || {
+        cat "$TMPDIR/flake-show.stderr" >&2
+        exit 1
+      }
 
       total=$(echo "$OUTPUTS_JSON" | ${jq} -r "[.packages.\"$SYSTEM\" // {}, .checks.\"$SYSTEM\" // {}, .devShells.\"$SYSTEM\" // {}, .apps.\"$SYSTEM\" // {}, .nixosConfigurations // {}, .darwinConfigurations // {}] | map(keys | length) | add")
       echo "Generating GitLab CI for $total outputs..." >&2
-
-      TMPDIR=$(mktemp -d)
-      trap 'rm -rf "$TMPDIR"' EXIT
 
       FLAKE_URL="git+file://$(${realpath} .)"
       MAX_DEPTH="''${GITLAB_CI_MAX_DEPTH:-5}"
@@ -134,4 +138,5 @@ in pkgs.writeShellScript "generate-gitlab-ci" ''
 
   HEADER
       echo "$CONFIG_JSON" | ${pkgs.yq-go}/bin/yq -P
-''
+  '';
+}

@@ -33,7 +33,7 @@ let
       content = builtins.tryEval (builtins.readFile drvPath);
       # Match quoted nix store drv paths - hash is 32 lowercase alphanumeric
       # Name can contain anything except quotes, must end in .drv
-      regex = ''"/nix/store/([a-z0-9]{32}-[^"]+\.drv)"'';
+      regex = ''"/nix/store/([a-z0-9]{32,}-[^"]+\.drv)"'';
       parts =
         if content.success then builtins.split regex content.value else [ ];
     in lib.concatMap (x:
