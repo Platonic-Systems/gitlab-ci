@@ -70,13 +70,13 @@ let
     });
 
   # Build job info with deps
-  mkJobInfo = category: name: drv:
+  mkJobInfo = _category: _name: drv:
     let
       key = drvKey drv;
       deps = collectDeps drv.drvPath;
     in { inherit key deps; };
 
-  mkAppInfo = name: app:
+  mkAppInfo = _name: app:
     let
       key = appKey app;
       # Apps have a .drv key, compute deps from that drv
@@ -85,7 +85,7 @@ let
 
   # NixOS/Darwin configurations are top-level (not per-system)
   # We build .config.system.build.toplevel for each
-  mkConfigInfo = name: cfg:
+  mkConfigInfo = _name: cfg:
     let
       drv = cfg.config.system.build.toplevel;
       key = drvKey drv;
@@ -94,7 +94,7 @@ let
 
   # Filter configurations by system (nixos = linux, darwin = darwin)
   filterConfigsBySystem = configs: expectedSystem:
-    lib.filterAttrs (name: cfg:
+    lib.filterAttrs (_: cfg:
       let
         cfgSystem =
           cfg.pkgs.stdenv.hostPlatform.system or cfg.config.nixpkgs.system or null;
@@ -118,7 +118,7 @@ let
 
   # Templates are not derivations - just record their names
   # The job will instantiate the template and run flake check
-  templates = lib.mapAttrs (name: tmpl: {
+  templates = lib.mapAttrs (name: _tmpl: {
     key = "template-${name}"; # Synthetic key for templates (no drv)
     deps = [ ]; # Templates have no derivation dependencies
   }) (flake.templates or { });

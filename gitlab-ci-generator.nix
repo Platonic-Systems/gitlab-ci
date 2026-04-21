@@ -16,9 +16,6 @@ let
   # attrMap: { "packages:foo": "<drv-key>", ... }
   attrMap = attrMapData.attrMap or attrMapData;
 
-  # pkgDrvs: { "<drv-key>": "packages:foo", ... } - reverse map for packages only
-  pkgDrvs = attrMapData.pkgDrvs or { };
-
   # deps: { "packages:foo": ["packages:bar", "checks:baz"], ... } - job dependencies
   jobDeps = attrMapData.deps or { };
 
@@ -53,7 +50,6 @@ let
         ".#${parsed.name}"
       else
         ".#${parsed.category}.${system}.${parsed.name}";
-      drvKey = attrMap.${jobName};
       needs = if parsed.category == "templates" then [ ] else findNeeds jobName;
       # Different build commands per category:
       # - apps: try .program first, fall back to string context extraction

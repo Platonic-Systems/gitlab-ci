@@ -69,7 +69,7 @@ let
   # Test helper: check that packages/apps don't have checks in their matched needs
   assertPackagesDontNeedChecks = { name, result }:
     let
-      packageProblems = lib.concatLists (lib.mapAttrsToList (pkgName: pkgInfo:
+      packageProblems = lib.concatLists (lib.mapAttrsToList (pkgName: _pkgInfo:
         let
           matchedNeeds = matchDeps {
             inherit result;
@@ -83,7 +83,7 @@ let
         else
           [ ]) (result.packages or { }));
 
-      appProblems = lib.concatLists (lib.mapAttrsToList (appName: appInfo:
+      appProblems = lib.concatLists (lib.mapAttrsToList (appName: _appInfo:
         let
           matchedNeeds = matchDeps {
             inherit result;
