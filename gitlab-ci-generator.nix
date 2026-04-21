@@ -3,9 +3,10 @@
 # Pure Nix function that generates GitLab CI config as an attribute set.
 # The result is serialized to JSON, then converted to YAML by the caller.
 #
-# gitlabConfig is an overlay function:
+# gitlabConfig customization:
 #   - null: use defaults only
 #   - function: receives generated config, returns final config
+#   - attrset: merged on top of generated config
 #
 { lib, system, attrMapJson, gitlabConfig ? null }:
 
@@ -38,8 +39,6 @@ let
       parsed = parseJobName jobName;
       stage = if parsed.category == "checks" then
         "test"
-      else if parsed.category == "apps" then
-        "validate"
       else if parsed.category == "templates" then
         "validate"
       else
@@ -94,7 +93,9 @@ let
     "gitlab-ci:check" = {
       stage = "validate";
       script = [
-        "nix run .#gitlab-ci > .gitlab-ci.yml.new"
+        "set -xeo pipefail"
+        "nix run .#gitlab-ci | tee .gitlab-ci.yml.new"
+        "echo \"wrote .gitlab-ci.yml.new\""
         "diff -u .gitlab-ci.yml .gitlab-ci.yml.new || (echo 'ERROR: .gitlab-ci.yml is out of date. Run: nix run .#gitlab-ci > .gitlab-ci.yml' && exit 1)"
       ];
       needs = [ ];
@@ -107,8 +108,11 @@ let
   # Apply gitlabConfig overlay:
   # - null: no customization
   # - function: receives generated config, returns final config
+  # - attrset: merged on top of generated config
 in
   if gitlabConfig == null then
     generatedConfig
-  else
+  else if builtins.isFunction gitlabConfig then
     gitlabConfig generatedConfig
+  else
+    generatedConfig // gitlabConfig

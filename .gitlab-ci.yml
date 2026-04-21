@@ -8,7 +8,7 @@ apps:gitlab-ci:
   needs: []
   script:
     - nix build .#apps.x86_64-linux.gitlab-ci.program --no-link --print-build-logs 2>/dev/null || nix build --no-link --print-build-logs "$(nix eval --raw --impure --expr 'builtins.head (builtins.attrNames (builtins.getContext (builtins.getFlake (toString ./.)).apps.x86_64-linux.gitlab-ci.program))')"
-  stage: validate
+  stage: build
 checks:deadnix:
   needs: []
   script:
@@ -32,7 +32,9 @@ flake:show:
 gitlab-ci:check:
   needs: []
   script:
-    - nix run .#gitlab-ci > .gitlab-ci.yml.new
+    - set -xeo pipefail
+    - nix run .#gitlab-ci | tee .gitlab-ci.yml.new
+    - echo "wrote .gitlab-ci.yml.new"
     - 'diff -u .gitlab-ci.yml .gitlab-ci.yml.new || (echo ''ERROR: .gitlab-ci.yml is out of date. Run: nix run .#gitlab-ci > .gitlab-ci.yml'' && exit 1)'
   stage: validate
 stages:
