@@ -32,7 +32,9 @@ let
     lib.filterAttrs (_: cfg:
       let
         cfgSystem =
-          cfg.pkgs.stdenv.hostPlatform.system or cfg.config.nixpkgs.system or null;
+          let primary = cfg.pkgs.stdenv.hostPlatform.system or null;
+          in if primary != null then primary
+             else cfg.config.nixpkgs.system or null;
       in cfgSystem == expectedSystem) configs;
 
   packages = lib.mapAttrs (_: drv: { key = drvKey drv; })
